@@ -250,6 +250,7 @@ jobs:
       # version takes over. That second package exists only for this step; it is
       # moved out of dist and never uploaded.
       - name: Update from this version to a newer package, on this throwaway runner
+        timeout-minutes: 20
         shell: pwsh
         run: |
           $version = (Get-Content VERSION -Raw).Trim()
@@ -264,9 +265,28 @@ jobs:
           # The package built earlier in this job, and uploaded, must not have been rebuilt.
           $expected = ((Get-Content "$old.sha256") -split '  ')[0]
           if ((Get-FileHash $old -Algorithm SHA256).Hash.ToLower() -ne $expected) { throw "the uploaded package changed" }
-          $process = Start-Process $tool -ArgumentList "--update-old", "`"$old`"", "--update-new", "`"$newer`"", "--out", "`"$out`"" -Wait -PassThru
-          Get-Content $out
-          Copy-Item $out dist/update-checks.txt
+          # Waits for the check tool itself, not for everything it started, and for
+          # at most eight minutes. If it does not finish, the stacks of the check
+          # tool and of every Baddel process are printed before they are ended.
+          $info = [System.Diagnostics.ProcessStartInfo]::new((Resolve-Path $tool).Path)
+          foreach ($argument in "--update-old", $old, "--update-new", $newer, "--out", $out) { $info.ArgumentList.Add($argument) }
+          $info.UseShellExecute = $false
+          $process = [System.Diagnostics.Process]::Start($info)
+          $finished = $process.WaitForExit(480000)
+          if (-not $finished) {
+            "The update check did not finish within eight minutes."
+            Get-CimInstance Win32_Process | Where-Object { $_.Name -in "Baddel.exe", "baddel-wincheck.exe" } |
+              ForEach-Object { "pid=$($_.ProcessId) parent=$($_.ParentProcessId) $($_.CommandLine)" }
+            dotnet tool install --global dotnet-stack | Out-Null
+            Get-Process baddel-wincheck, Baddel -ErrorAction SilentlyContinue | ForEach-Object {
+              "--- stacks of $($_.ProcessName) $($_.Id) ---"
+              & (Join-Path $env:USERPROFILE ".dotnet\tools\dotnet-stack.exe") report --process-id $_.Id
+            }
+            Get-Process baddel-wincheck, Baddel -ErrorAction SilentlyContinue | Stop-Process -Force
+          }
+          if (Test-Path "$out.trace") { "--- progress ---"; Get-Content "$out.trace" }
+          if (Test-Path $out) { "--- results ---"; Get-Content $out; Copy-Item $out dist/update-checks.txt }
+          if (-not $finished) { exit 1 }
           exit $process.ExitCode
       - uses: actions/upload-artifact@v4
         if: always()

@@ -59,6 +59,22 @@ internal static class Program
         if (outFile is not null) File.WriteAllLines(outFile, Lines, new UTF8Encoding(false));
     }
 
+    /// <summary>
+    /// Progress with times, in a file of its own next to the results, so that a
+    /// check that stops responding shows where it stopped. Step names only.
+    /// </summary>
+    private static void Progress(string step)
+    {
+        if (outFile is null) return;
+        try
+        {
+            File.AppendAllText(outFile + ".trace", $"{DateTime.UtcNow:HH:mm:ss.fff} {step}{Environment.NewLine}", new UTF8Encoding(false));
+        }
+        catch (IOException)
+        {
+        }
+    }
+
     private static void Check(string name, bool passed, string detail = "")
     {
         if (!passed) failures++;
@@ -707,30 +723,37 @@ internal static class Program
             var brokenZip = Path.Combine(root, UpdatePackageKind.WindowsPortable.FileName(newVersion));
             ZipFile.CreateFromDirectory(brokenFolder, brokenZip, CompressionLevel.Fastest, includeBaseDirectory: true);
 
+            Progress("start old version");
             var old = StartApp(string.Empty);
             Thread.Sleep(3000);
             Check("the old version is running from the folder", !old.HasExited);
             Check("its probe answers with the old version", RunProbe(folder, oldVersion) == 0 && RunProbe(folder, newVersion) == 3);
 
+            Progress("install broken package");
             File.Copy(brokenZip, packageFile, overwrite: true);
             var refused = PortableInstaller.Install(folder, updates, packageFile, Describe(brokenZip, newVersion), UpdateChannel.Stable, oldVersion, start: false);
+            Progress("broken package returned");
             var afterRefusal = Snapshot(folder);
             Check(
                 "a new version that does not start: reported, and the folder is exactly as before",
                 refused is not null && afterRefusal.SequenceEqual(before) && !old.HasExited,
                 $"reported={refused is not null} entriesBefore={before.Count} entriesAfter={afterRefusal.Count} oldStillRunning={!old.HasExited}");
 
+            Progress("install new package");
             File.Copy(newZip, packageFile, overwrite: true);
             var error = PortableInstaller.Install(folder, updates, packageFile, Describe(newZip, newVersion), UpdateChannel.Stable, oldVersion, start: false);
+            Progress("new package returned");
             Check("unpacked, swapped and probed while the old version is running", error is null && !old.HasExited, $"refused={error is not null}");
             Check("the program in the folder now answers as the new version", RunProbe(folder, newVersion) == 0 && RunProbe(folder, oldVersion) == 3);
             Check("the old files are set aside, not deleted, until the new version has started",
                 Directory.GetDirectories(folder, PortableUpdate.WorkFolderPrefix + "*").Length == 1 && File.Exists(Path.Combine(updates, UpdateState.RecordName)));
 
+            Progress("start new version");
             var next = StartApp("--after-update");
             Thread.Sleep(2500);
             Check("the new version waits while the old one is still there", !next.HasExited && !old.HasExited);
             // In the app the old version exits by itself at this point.
+            Progress("end old version");
             old.Kill();
             old.WaitForExit(5000);
             var deadline = Environment.TickCount64 + 25000;
@@ -740,6 +763,7 @@ internal static class Program
                 !next.HasExited && Cleaned(),
                 $"newRunning={!next.HasExited} workFolders={Directory.GetDirectories(folder, PortableUpdate.WorkFolderPrefix + "*").Length} updateFiles={Directory.EnumerateFiles(updates).Count()}");
 
+            Progress("compare folder");
             var after = Snapshot(folder);
             var expectedFolder = Path.Combine(root, "expected");
             ZipFile.ExtractToDirectory(newZip, expectedFolder);
@@ -754,6 +778,7 @@ internal static class Program
         }
         finally
         {
+            Progress("clean up");
             foreach (var process in started)
             {
                 try
@@ -774,11 +799,13 @@ internal static class Program
             catch (Exception)
             {
             }
+            Progress("done");
         }
     }
 
     private static int RunProbe(string folder, string version)
     {
+        Progress("probe " + version);
         using var process = Process.Start(new ProcessStartInfo(Path.Combine(folder, "Baddel.exe"), "--update-probe " + version) { UseShellExecute = false, CreateNoWindow = true })!;
         if (!process.WaitForExit(30000))
         {
