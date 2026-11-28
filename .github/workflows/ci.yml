@@ -253,13 +253,17 @@ jobs:
         shell: pwsh
         run: |
           $version = (Get-Content VERSION -Raw).Trim()
-          ./windows/scripts/package-release.ps1 -Version 99.0.0
+          ./windows/scripts/package-release.ps1 -CheckVersion 99.0.0
+          if (-not (Test-Path dist/Baddel-99.0.0-windows-x64.zip)) { throw "the check package was not built" }
           $newer = Join-Path $env:RUNNER_TEMP "Baddel-99.0.0-windows-x64.zip"
           Move-Item dist/Baddel-99.0.0-windows-x64.zip $newer
           Remove-Item dist/Baddel-99.0.0-windows-x64.zip.sha256
           $tool = "windows/src/Baddel.WinCheck/bin/Release/net8.0-windows/baddel-wincheck.exe"
           $out = Join-Path $env:RUNNER_TEMP "update-checks.txt"
           $old = (Get-Item "dist/Baddel-$version-windows-x64.zip").FullName
+          # The package built earlier in this job, and uploaded, must not have been rebuilt.
+          $expected = ((Get-Content "$old.sha256") -split '  ')[0]
+          if ((Get-FileHash $old -Algorithm SHA256).Hash.ToLower() -ne $expected) { throw "the uploaded package changed" }
           $process = Start-Process $tool -ArgumentList "--update-old", "`"$old`"", "--update-new", "`"$newer`"", "--out", "`"$out`"" -Wait -PassThru
           Get-Content $out
           Copy-Item $out dist/update-checks.txt
