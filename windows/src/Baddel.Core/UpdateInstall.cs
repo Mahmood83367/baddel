@@ -639,13 +639,13 @@ public static class PortableUpdate
                 // Entries a cut-off swap had not moved yet are moved now.
                 if (StagedFolder(work) is { } staged && Directory.Exists(previous)) DirectorySwap.Apply(installFolder, staged, previous);
                 if (Directory.Exists(work)) File.WriteAllText(marker, string.Empty);
-                DeleteFolder(work);
+                RemoveFinished(work);
                 return PortableStart.Finished;
             }
             if (File.Exists(marker))
             {
                 // A finished update whose old files could not be removed last time.
-                DeleteFolder(work);
+                RemoveFinished(work);
                 return resolution == UpdateResolution.Resumable ? PortableStart.ReadyToInstall : PortableStart.Nothing;
             }
             if (Directory.Exists(previous))
@@ -665,6 +665,18 @@ public static class PortableUpdate
         {
             return PortableStart.Nothing;
         }
+    }
+
+    /// <summary>
+    /// Removes the work folder of a finished update, the old files first. If one
+    /// of them is still in use, the marker stays, so the next start tries again
+    /// and never mistakes the leftovers for an update that was cut off.
+    /// </summary>
+    private static void RemoveFinished(string workFolder)
+    {
+        var previous = Path.Combine(workFolder, PreviousName);
+        DeleteFolder(previous);
+        if (!Directory.Exists(previous)) DeleteFolder(workFolder);
     }
 
     private static string? StagedFolder(string workFolder)
