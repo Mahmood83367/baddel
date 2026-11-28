@@ -207,9 +207,20 @@ public enum MacUpdater {
     /// Verifies the downloaded package once more, records that installation is
     /// starting, and opens the package in the system's Installer. The record
     /// lets the next start tell a finished update from an abandoned one.
-    public static func handOff(_ file: URL, package: UpdatePackage, runningVersion: String, directory: URL = MacUpdater.directory) -> Result<Void, Failure> {
+    ///
+    /// This runs the package checks and waits for the Installer to open, which
+    /// takes seconds: call it off the main thread.
+    public static func handOff(
+        _ file: URL, package: UpdatePackage, runningVersion: String, channel: UpdateChannel, directory: URL = MacUpdater.directory,
+        open: ((URL) -> Bool)? = nil
+    ) -> Result<Void, Failure> {
         if case .failure(let failure) = verify(file, version: package.version, package: package) { return .failure(failure) }
-        let state = UpdateState(version: package.version, fileName: file.lastPathComponent, stage: .installing, from: runningVersion)
+        let state = UpdateState(package: package, stage: .installing, from: runningVersion, channel: channel)
+        // A check passes its own `open`, so that no Installer window appears.
+        if let open {
+            try? state.save(to: directory)
+            return open(file) ? .success(()) : .failure(.couldNotOpenInstaller)
+        }
         try? state.save(to: directory)
         let installer = URL(fileURLWithPath: "/System/Library/CoreServices/Installer.app")
         let configuration = NSWorkspace.OpenConfiguration()
@@ -221,6 +232,29 @@ public enum MacUpdater {
         }
         _ = done.wait(timeout: .now() + 10)
         return opened ? .success(()) : .failure(.couldNotOpenInstaller)
+    }
+
+    /// The two slow steps as the app runs them: on a background queue, with the
+    /// answer delivered on the main thread. The app's windows and its shortcut
+    /// keep working while a package is being checked.
+    public static func resolvePendingInBackground(
+        runningVersion: String, channel: UpdateChannel, directory: URL = MacUpdater.directory,
+        completion: @escaping (UpdateState.Resolution) -> Void
+    ) {
+        DispatchQueue.global(qos: .utility).async {
+            let resolution = resolvePending(runningVersion: runningVersion, channel: channel, directory: directory)
+            DispatchQueue.main.async { completion(resolution) }
+        }
+    }
+
+    public static func handOffInBackground(
+        _ file: URL, package: UpdatePackage, runningVersion: String, channel: UpdateChannel, directory: URL = MacUpdater.directory,
+        open: ((URL) -> Bool)? = nil, completion: @escaping (Result<Void, Failure>) -> Void
+    ) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = handOff(file, package: package, runningVersion: runningVersion, channel: channel, directory: directory, open: open)
+            DispatchQueue.main.async { completion(result) }
+        }
     }
 
     /// Starts a small watcher that reopens Baddel from Applications once the
@@ -243,10 +277,17 @@ public enum MacUpdater {
 
     /// Called at start: removes unfinished downloads, and says whether an update
     /// was completed, can be offered again, or left nothing behind.
-    public static func resolvePending(runningVersion: String, directory: URL = MacUpdater.directory) -> UpdateState.Resolution {
-        UpdateState.resolve(in: directory, runningVersion: runningVersion) { file, state in
-            // A package that waited on disk is trusted again only after the full check.
-            if case .success = verify(file, version: state.version) { return true }
+    ///
+    /// A waiting package is offered again only if it still is the file the
+    /// release described when it was downloaded (the recorded size and SHA-256),
+    /// was offered on the channel selected now, and passes the full package
+    /// check again. The check takes seconds: call this off the main thread.
+    public static func resolvePending(
+        runningVersion: String, channel: UpdateChannel, directory: URL = MacUpdater.directory
+    ) -> UpdateState.Resolution {
+        UpdateState.resolve(in: directory, runningVersion: runningVersion, channel: channel, kind: .macosInstaller) { file, state in
+            guard let package = state.package(kind: .macosInstaller) else { return false }
+            if case .success = verify(file, version: state.version, package: package) { return true }
             return false
         }
     }

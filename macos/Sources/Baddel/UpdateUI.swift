@@ -6,6 +6,7 @@ import BaddelMacKit
 /// then a clear last step before the system's Installer takes over.
 final class UpdateWindowController: NSWindowController, NSWindowDelegate {
     private let package: UpdatePackage
+    private let channel: UpdateChannel
     private let label = NSTextField(wrappingLabelWithString: "")
     private let bar = NSProgressIndicator()
     private let primary = NSButton(title: "Cancel", target: nil, action: nil)
@@ -15,8 +16,9 @@ final class UpdateWindowController: NSWindowController, NSWindowDelegate {
     /// Called when the window is finished with, whatever the outcome.
     var onClose: (() -> Void)?
 
-    init(package: UpdatePackage, alreadyVerified file: URL? = nil) {
+    init(package: UpdatePackage, channel: UpdateChannel, alreadyVerified file: URL? = nil) {
         self.package = package
+        self.channel = channel
         let window = NSPanel(
             contentRect: NSRect(x: 0, y: 0, width: 440, height: 150), styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = "Baddel Update"
@@ -86,6 +88,7 @@ final class UpdateWindowController: NSWindowController, NSWindowDelegate {
         bar.startAnimation(nil)
         primary.isEnabled = false
         let package = self.package
+        let channel = self.channel
         DispatchQueue.global(qos: .userInitiated).async {
             let result = MacUpdater.verify(file, version: package.version, package: package)
             DispatchQueue.main.async {
@@ -95,7 +98,7 @@ final class UpdateWindowController: NSWindowController, NSWindowDelegate {
                 switch result {
                 case .success:
                     // Kept as "verified": if the app quits now, the next start offers it again.
-                    try? UpdateState(version: package.version, fileName: file.lastPathComponent, stage: .verified, from: AppInfo.version)
+                    try? UpdateState(package: package, stage: .verified, from: AppInfo.version, channel: channel)
                         .save(to: MacUpdater.directory)
                     self.showReady(file)
                 case .failure(let failure):
@@ -142,13 +145,35 @@ final class UpdateWindowController: NSWindowController, NSWindowDelegate {
         if let download {
             download.cancel()
         } else if let file = verifiedFile {
-            switch MacUpdater.handOff(file, package: package, runningVersion: AppInfo.version) {
-            case .success:
-                MacUpdater.reopenAfterInstaller()
-                NSApp.terminate(nil)
-            case .failure(let failure):
-                if failure != .couldNotOpenInstaller { try? FileManager.default.removeItem(at: file) }
-                showFailure(failure)
+            // Checking the package again and opening the Installer take seconds;
+            // the window stays responsive while they run.
+            verifiedFile = nil
+            label.stringValue = "Checking the package once more and opening the Installer…"
+            bar.isHidden = false
+            bar.isIndeterminate = true
+            bar.startAnimation(nil)
+            primary.isEnabled = false
+            secondary.isEnabled = false
+            let package = self.package
+            let channel = self.channel
+            MacUpdater.handOffInBackground(file, package: package, runningVersion: AppInfo.version, channel: channel) { result in
+                do {
+                    self.bar.stopAnimation(nil)
+                    self.bar.isIndeterminate = false
+                    self.primary.isEnabled = true
+                    self.secondary.isEnabled = true
+                    switch result {
+                    case .success:
+                        MacUpdater.reopenAfterInstaller()
+                        NSApp.terminate(nil)
+                    case .failure(let failure):
+                        if failure != .couldNotOpenInstaller {
+                            try? FileManager.default.removeItem(at: file)
+                            UpdateState.clear(MacUpdater.directory)
+                        }
+                        self.showFailure(failure)
+                    }
+                }
             }
         } else if let url = URL(string: package.releasePage) {
             NSWorkspace.shared.open(url)

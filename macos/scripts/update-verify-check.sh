@@ -51,14 +51,59 @@ resolve() { "$APP" --update-pending --as-version "$1" | sed 's/(.*//'; }
 check "an empty updates folder: nothing to do" "$(resolve 0.0.1)" "pending=nothing"
 printf 'half a download' > "$BADDEL_UPDATES_DIR/Baddel-$VERSION-macos-universal.pkg.partial"
 check "an interrupted download is removed and nothing is offered" "$(resolve 0.0.1)$(ls "$BADDEL_UPDATES_DIR" | wc -l | tr -d ' ')" "pending=nothing0"
-record() { cp "$GOOD" "$BADDEL_UPDATES_DIR/pkg.pkg"; printf '{"version":"%s","fileName":"pkg.pkg","stage":"installing","from":"0.0.1"}' "$VERSION" > "$BADDEL_UPDATES_DIR/state.json"; }
+# What a start makes of a waiting package. Each call is a separate process, as
+# after a restart; the record is what the app wrote when the download passed.
+NAME="Baddel-$VERSION-macos-universal.pkg"
+SHA=$(shasum -a 256 "$GOOD" | cut -d' ' -f1)
+record() { # record [sha256] [size] [channel]
+  cp "$GOOD" "$BADDEL_UPDATES_DIR/$NAME"
+  printf '{"version":"%s","fileName":"%s","stage":"installing","from":"0.0.1","size":%s,"sha256":"%s","channel":"%s"}' \
+    "$VERSION" "$NAME" "${2:-$SIZE}" "${1:-$SHA}" "${3:-stable}" > "$BADDEL_UPDATES_DIR/state.json"
+}
+left() { ls "$BADDEL_UPDATES_DIR" | wc -l | tr -d ' '; }
 record
 check "installation started but the old version is still running: offered again" "$(resolve 0.0.1)" "pending=resumable"
-cp "$WORK/changed.pkg" "$BADDEL_UPDATES_DIR/pkg.pkg"
-check "the waiting package was altered: discarded" "$(resolve 0.0.1)$(ls "$BADDEL_UPDATES_DIR" | wc -l | tr -d ' ')" "pending=discarded0"
+check "asked again after another restart: still offered, nothing changed" "$(resolve 0.0.1)$(left)" "pending=resumable2"
+cp "$WORK/changed.pkg" "$BADDEL_UPDATES_DIR/$NAME"
+check "the waiting package was altered: discarded" "$(resolve 0.0.1)$(left)" "pending=discarded0"
+
+# The waiting file is a validly signed, notarized Baddel installer, but the
+# record says the release published a different file: not offered.
+record "$(printf 'a%.0s' $(seq 1 64))"
+check "a genuine installer that is not the recorded release file: discarded" "$(resolve 0.0.1)$(left)" "pending=discarded0"
+record "$SHA" $((SIZE + 1))
+check "a recorded size the file does not have: discarded" "$(resolve 0.0.1)$(left)" "pending=discarded0"
+cp "$GOOD" "$BADDEL_UPDATES_DIR/$NAME"
+printf '{"version":"%s","fileName":"%s","stage":"verified","from":"0.0.1"}' "$VERSION" "$NAME" > "$BADDEL_UPDATES_DIR/state.json"
+check "a record without the release's size and SHA-256: discarded" "$(resolve 0.0.1)$(left)" "pending=discarded0"
+# Both the file and the record replaced with an unsigned package: the record
+# matches the bytes, and the publisher check refuses them.
+cp "$WORK/unsigned.pkg" "$BADDEL_UPDATES_DIR/$NAME"
+printf '{"version":"%s","fileName":"%s","stage":"verified","from":"0.0.1","size":%s,"sha256":"%s","channel":"stable"}' \
+  "$VERSION" "$NAME" "$(stat -f %z "$WORK/unsigned.pkg")" "$(shasum -a 256 "$WORK/unsigned.pkg" | cut -d' ' -f1)" > "$BADDEL_UPDATES_DIR/state.json"
+check "file and record both replaced by an unsigned package: discarded" "$(resolve 0.0.1)$(left)" "pending=discarded0"
+
+# Switching the update channel between two starts.
+record "$SHA" "$SIZE" preview
+check "downloaded on preview, preview still selected: offered" "$("$APP" --update-pending --as-version 0.0.1 --channel preview | sed 's/(.*//')" "pending=resumable"
+check "downloaded on preview, channel switched to stable: discarded" "$(resolve 0.0.1)$(left)" "pending=discarded0"
 record
-check "the new version is running: finished, folder emptied" "$(resolve "$VERSION")$(ls "$BADDEL_UPDATES_DIR" | wc -l | tr -d ' ')" "pending=completed0"
-printf '{"version":"%s","fileName":"../../escape.pkg","stage":"verified","from":"0.0.1"}' "$VERSION" > "$BADDEL_UPDATES_DIR/state.json"
+check "downloaded on stable, channel switched to preview: discarded" "$("$APP" --update-pending --as-version 0.0.1 --channel preview | sed 's/(.*//')$(left)" "pending=discarded0"
+
+# The app checks a waiting package at start, and again before the Installer
+# opens. Both run in the background: the main thread must keep running. This
+# takes the same path as the app, without opening the Installer.
+record
+RESPONSE=$("$APP" --update-responsiveness --as-version 0.0.1)
+echo "     $RESPONSE"
+STALL=$(printf '%s' "$RESPONSE" | sed -n 's/.*longestMainThreadStallMs=\([0-9]*\).*/\1/p')
+check "start-up recovery and hand-off reach the Installer step" "$(printf '%s' "$RESPONSE" | grep -c 'recovery=resumable.*handOff=ready')" "1"
+check "the main thread was never held for 250 ms or more meanwhile" "$([ -n "$STALL" ] && [ "$STALL" -lt 250 ] && echo yes)" "yes"
+check "the hand-off recorded that installation started, with the release digest" "$(grep -c "\"stage\":\"installing\".*\|\"sha256\":\"$SHA\"" "$BADDEL_UPDATES_DIR/state.json")" "1"
+
+record
+check "the new version is running: finished, folder emptied" "$(resolve "$VERSION")$(left)" "pending=completed0"
+printf '{"version":"%s","fileName":"../../escape.pkg","stage":"verified","from":"0.0.1","size":%s,"sha256":"%s","channel":"stable"}' "$VERSION" "$SIZE" "$SHA" > "$BADDEL_UPDATES_DIR/state.json"
 check "a record that points outside the folder: discarded" "$(resolve 0.0.1)" "pending=discarded"
 
 defaults delete "$BADDEL_SETTINGS_SUITE" >/dev/null 2>&1

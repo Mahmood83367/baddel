@@ -151,6 +151,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         preferencesWindow.onSettingsChanged = { [weak self] in
             self?.coordinator?.settingsChanged()
             self?.shareShortcutWithFrontApp()
+            self?.updateChannelMayHaveChanged()
         }
         preferencesWindow.present()
     }
@@ -161,6 +162,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// installed from here when its installer package is published; otherwise
     /// its release page is offered. Nothing is installed without being asked.
     @objc private func checkForUpdates() {
+        if resolvingPending != 0 {
+            afterResolvingPending = { [weak self] in self?.checkForUpdates() }
+            return
+        }
         if let ready = readyUpdate {
             presentUpdate(ready.package, verified: ready.file)
             return
@@ -219,7 +224,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func presentUpdate(_ package: UpdatePackage, verified file: URL?) {
         updateWindow?.close()
-        let window = UpdateWindowController(package: package, alreadyVerified: file)
+        let window = UpdateWindowController(package: package, channel: settings.updateChannel, alreadyVerified: file)
         window.onClose = { [weak self] in
             self?.updateWindow = nil
             self?.refreshPendingUpdate()
@@ -237,27 +242,60 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    /// At start, and after the update window closes: finish, offer again or
-    /// clean up whatever an earlier update left behind.
+    /// At start, after the update window closes, and when the update channel
+    /// changes: finish, offer again or clean up whatever an earlier update left
+    /// behind. Checking a waiting package takes seconds (its hash, signature and
+    /// notarization), so it runs in the background; until it has answered,
+    /// nothing else about updates starts.
     private func refreshPendingUpdate() {
         readyUpdate = nil
-        switch MacUpdater.resolvePending(runningVersion: AppInfo.version) {
-        case .completed(let version):
-            updateItem.title = "Check for Updates…"
-            justUpdatedTo = version
-        case .resumable(let state):
-            let file = MacUpdater.directory.appendingPathComponent(state.fileName)
-            let package = UpdatePackage(
-                kind: .macosInstaller, version: state.version, fileName: state.fileName,
-                url: UpdateCheck.officialReleasePrefix + "download/v\(state.version)/\(state.fileName)",
-                size: (UpdateFile.sha256(of: file)?.size) ?? 0, sha256: UpdateFile.sha256(of: file)?.hex ?? "",
-                releasePage: UpdateCheck.officialReleasePrefix + "tag/v\(state.version)")
-            readyUpdate = (package, file)
-            updateItem.title = "Install Baddel \(state.version)…"
-        case .nothing, .discarded:
-            break
+        resolvingPending += 1
+        let generation = resolvingPending
+        let channel = settings.updateChannel
+        pendingChannel = channel
+        MacUpdater.resolvePendingInBackground(runningVersion: AppInfo.version, channel: channel) { [weak self] resolution in
+            do {
+                guard let self, generation == self.resolvingPending else { return }
+                self.resolvingPending = 0
+                switch resolution {
+                case .completed(let version):
+                    self.updateItem.title = "Check for Updates…"
+                    self.justUpdatedTo = version
+                case .resumable(let state):
+                    if let package = state.package(kind: .macosInstaller) {
+                        self.readyUpdate = (package, MacUpdater.directory.appendingPathComponent(state.fileName))
+                        self.updateItem.title = "Install Baddel \(state.version)…"
+                    }
+                case .discarded:
+                    self.updateItem.title = "Check for Updates…"
+                case .nothing:
+                    break
+                }
+                let waiting = self.afterResolvingPending
+                self.afterResolvingPending = nil
+                waiting?()
+            }
         }
     }
+
+    /// Not zero while a waiting update is being checked in the background.
+    private var resolvingPending = 0
+    /// What the user asked for while that check was running.
+    private var afterResolvingPending: (() -> Void)?
+
+    /// A package downloaded for one channel is not offered on another: changing
+    /// the channel in Settings drops whatever was waiting.
+    private func updateChannelMayHaveChanged() {
+        guard settings.updateChannel != pendingChannel else { return }
+        pendingChannel = settings.updateChannel
+        updateWindow?.close()
+        backgroundDownload?.cancel()
+        backgroundDownload = nil
+        refreshPendingUpdate()
+    }
+
+    /// The channel the waiting update was last checked against.
+    private var pendingChannel: UpdateChannel?
 
     /// Set when this start is the first one after an update.
     private(set) var justUpdatedTo: String?
@@ -267,10 +305,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// is downloaded and verified in the background, and then waits to be
     /// installed: installing always asks first.
     private func checkAutomaticallyIfDue() {
-        guard settings.checksForUpdatesAutomatically else { return }
+        guard settings.checksForUpdatesAutomatically, resolvingPending == 0 else { return }
         if let last = settings.lastAutomaticUpdateCheck, Date().timeIntervalSince(last) < 24 * 60 * 60 { return }
         settings.lastAutomaticUpdateCheck = Date()
-        UpdateChecker.offer(current: AppInfo.version, channel: settings.updateChannel) { [weak self] offer in
+        let channel = settings.updateChannel
+        UpdateChecker.offer(current: AppInfo.version, channel: channel) { [weak self] offer in
             guard let self else { return }
             self.noteOffer(offer)
             guard self.settings.downloadsUpdatesAutomatically, self.readyUpdate == nil, self.updateWindow == nil,
@@ -283,7 +322,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         try? FileManager.default.removeItem(at: file)
                         return
                     }
-                    try? UpdateState(version: package.version, fileName: file.lastPathComponent, stage: .verified, from: AppInfo.version)
+                    try? UpdateState(package: package, stage: .verified, from: AppInfo.version, channel: channel)
                         .save(to: MacUpdater.directory)
                     DispatchQueue.main.async { self?.refreshPendingUpdate() }
                 }

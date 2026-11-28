@@ -62,6 +62,49 @@ if let index = CommandLine.arguments.firstIndex(of: "--check-updates") {
 //       runs the package checks on a file already on disk
 //   Baddel --update-pending
 //       what a start would make of the updates folder
+//   Baddel --update-responsiveness
+//       runs the start-up recovery and the hand-off (without opening the
+//       Installer) the way the app does, and reports the longest time the main
+//       thread was kept from running while they worked
+if CommandLine.arguments.contains("--update-responsiveness") {
+    let rest = CommandLine.arguments
+    func value(after flag: String) -> String? { rest.firstIndex(of: flag).flatMap { rest.indices.contains($0 + 1) ? rest[$0 + 1] : nil } }
+    let version = value(after: "--as-version") ?? "0.0.1"
+    var longest = 0.0
+    var last = Date()
+    let beat = Timer(timeInterval: 0.005, repeats: true) { _ in
+        longest = max(longest, Date().timeIntervalSince(last))
+        last = Date()
+    }
+    RunLoop.main.add(beat, forMode: .common)
+    var finished = false
+    let started = Date()
+    MacUpdater.resolvePendingInBackground(runningVersion: version, channel: .stable) { resolution in
+        let recovery = Date().timeIntervalSince(started)
+        guard case .resumable(let state) = resolution, let package = state.package(kind: .macosInstaller) else {
+            print("recovery=\(resolution) nothingToHandOff")
+            finished = true
+            return
+        }
+        let handOffStarted = Date()
+        let file = MacUpdater.directory.appendingPathComponent(state.fileName)
+        MacUpdater.handOffInBackground(file, package: package, runningVersion: version, channel: .stable, open: { _ in true }) { result in
+            let outcome: String
+            switch result {
+            case .success: outcome = "ready"
+            case .failure(let failure): outcome = "refused:\(failure.rawValue)"
+            }
+            print(String(
+                format: "recovery=resumable recoverySeconds=%.2f handOff=%@ handOffSeconds=%.2f longestMainThreadStallMs=%.0f",
+                recovery, outcome, Date().timeIntervalSince(handOffStarted), longest * 1000))
+            finished = true
+        }
+    }
+    let deadline = Date().addingTimeInterval(120)
+    while !finished, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.002)) }
+    exit(finished ? 0 : 1)
+}
+
 if let index = CommandLine.arguments.firstIndex(where: { ["--update-offer", "--update-fetch", "--update-verify", "--update-pending"].contains($0) }) {
     let arguments = CommandLine.arguments
     let command = arguments[index]
@@ -85,7 +128,9 @@ if let index = CommandLine.arguments.firstIndex(where: { ["--update-offer", "--u
         case .failure(let failure): print("verify=refused reason=\(failure.rawValue)"); exit(1)
         }
     case "--update-pending":
-        print("pending=\(MacUpdater.resolvePending(runningVersion: version))")
+        // `--channel stable|preview` stands for the channel selected in Settings.
+        let selected = value(after: "--channel").flatMap(UpdateChannel.init(rawValue:)) ?? .stable
+        print("pending=\(MacUpdater.resolvePending(runningVersion: version, channel: selected))")
         exit(0)
     default:
         var finished = false
@@ -108,7 +153,7 @@ if let index = CommandLine.arguments.firstIndex(where: { ["--update-offer", "--u
                     print("download=complete file=\(file.lastPathComponent)")
                     switch MacUpdater.verify(file, version: package.version, package: package) {
                     case .success:
-                        try? UpdateState(version: package.version, fileName: file.lastPathComponent, stage: .verified, from: version)
+                        try? UpdateState(package: package, stage: .verified, from: version, channel: channel)
                             .save(to: MacUpdater.directory)
                         print("verify=accepted readyToInstall=\(package.version)")
                         status = 0

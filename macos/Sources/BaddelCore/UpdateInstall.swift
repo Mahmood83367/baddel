@@ -216,15 +216,44 @@ public struct UpdateState: Codable, Equatable, Sendable {
     public var stage: Stage
     /// The version that was running when the update started.
     public var from: String
+    /// What the release said the file is, recorded when the download passed
+    /// its checks. After a restart the waiting file is held to exactly this;
+    /// it is never trusted for what it happens to contain by then.
+    public var size: Int?
+    public var sha256: String?
+    /// The update channel the release was offered on.
+    public var channel: String?
 
     public static let fileName = "state.json"
     public static let partialSuffix = ".partial"
 
-    public init(version: String, fileName: String, stage: Stage, from: String) {
+    public init(version: String, fileName: String, stage: Stage, from: String, size: Int? = nil, sha256: String? = nil, channel: String? = nil) {
         self.version = version
         self.fileName = fileName
         self.stage = stage
         self.from = from
+        self.size = size
+        self.sha256 = sha256
+        self.channel = channel
+    }
+
+    /// The record of a package that has just passed its checks.
+    public init(package: UpdatePackage, stage: Stage, from: String, channel: UpdateChannel) {
+        self.init(
+            version: package.version, fileName: package.fileName, stage: stage, from: from,
+            size: package.size, sha256: package.sha256, channel: channel.rawValue)
+    }
+
+    /// The package this record describes, if the record is complete: the file
+    /// name is the release's own name for that version, and a size and a
+    /// SHA-256 were recorded.
+    public func package(kind: UpdatePackage.Kind) -> UpdatePackage? {
+        guard let size, size > 0, let sha256, sha256.count == 64, sha256.allSatisfy({ $0.isHexDigit && !$0.isUppercase }),
+              fileName == kind.fileName(version: version) else { return nil }
+        return UpdatePackage(
+            kind: kind, version: version, fileName: fileName,
+            url: UpdateCheck.officialReleasePrefix + "download/v\(version)/\(fileName)", size: size, sha256: sha256,
+            releasePage: UpdateCheck.officialReleasePrefix + "tag/v\(version)")
     }
 
     public enum Resolution: Equatable, Sendable {
@@ -257,9 +286,15 @@ public struct UpdateState: Codable, Equatable, Sendable {
     }
 
     /// Called at start. Unfinished downloads are always removed. A recorded
-    /// update is finished if the running version has reached it, offered again
-    /// if its verified package is still intact, and discarded otherwise.
-    public static func resolve(in directory: URL, runningVersion: String, isIntact: (URL, UpdateState) -> Bool) -> Resolution {
+    /// update is finished if the running version has reached it. It is offered
+    /// again only if all of this holds: the record carries the release's size
+    /// and SHA-256, it was offered on the channel that is selected now, the
+    /// waiting file still has exactly that size and SHA-256, and the platform's
+    /// own check (`isIntact`) accepts it. Otherwise it is discarded.
+    public static func resolve(
+        in directory: URL, runningVersion: String, channel: UpdateChannel, kind: UpdatePackage.Kind,
+        isIntact: (URL, UpdateState) -> Bool
+    ) -> Resolution {
         let fileManager = FileManager.default
         for name in (try? fileManager.contentsOfDirectory(atPath: directory.path)) ?? [] where name.hasSuffix(partialSuffix) {
             try? fileManager.removeItem(at: directory.appendingPathComponent(name))
@@ -276,7 +311,9 @@ public struct UpdateState: Codable, Equatable, Sendable {
             return .completed(version: state.version)
         }
         let package = directory.appendingPathComponent(state.fileName)
-        guard fileManager.fileExists(atPath: package.path), isIntact(package, state) else {
+        guard let expected = state.package(kind: kind), state.channel == channel.rawValue,
+              fileManager.fileExists(atPath: package.path), UpdateFile.matches(package, package: expected),
+              isIntact(package, state) else {
             clear(directory)
             return .discarded
         }
