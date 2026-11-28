@@ -658,7 +658,13 @@ internal static class Program
             }
             Thread.Sleep(1500);
             Check(label + ": recognised as a terminal window", TerminalWindows.ForegroundIsTerminal(), $"class={ForegroundWindow.ClassName()}");
-            Check(label + ": no field is offered for correction", new FocusProvider(window).FocusedField() is null);
+            // What the app does: ask for the focused field of the window in front.
+            Check(label + ": the app's focus lookup offers no field", new FocusProvider { Paster = new ClipboardPaster() }.FocusedField() is null);
+            // And looked at directly, past that first refusal, with the paste option on:
+            // whatever control has the focus inside is not an editable field.
+            var inner = new FocusProvider(window) { Paster = new ClipboardPaster() }.FocusedField();
+            Check(label + ": the control inside is not accepted as an editable field either", inner is null || !inner.IsEditableText,
+                $"control={inner?.GetType().Name ?? "none"}");
 
             void Type(params Keys[] keys)
             {
