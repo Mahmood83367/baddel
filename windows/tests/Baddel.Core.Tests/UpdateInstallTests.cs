@@ -220,6 +220,66 @@ public class UpdateInstallTests
         }
     }
 
+    /// <summary>
+    /// The Windows case the swap is built around: the program being replaced is
+    /// running. Its file can be moved aside and back, but not deleted until it exits.
+    /// </summary>
+    [Fact]
+    public void RunningProgramIsMovedAsideAndRemovedOnlyAfterItExits()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var root = Directory.CreateTempSubdirectory("baddel-running-test").FullName;
+        System.Diagnostics.Process? running = null;
+        try
+        {
+            var install = MakeInstall(root, "install", "old");
+            var program = Path.Combine(install, "Baddel.exe");
+            File.Copy(Environment.GetEnvironmentVariable("ComSpec") ?? @"C:\Windows\System32\cmd.exe", program, overwrite: true);
+            var oldBytes = File.ReadAllBytes(program);
+            running = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(program, "/c ping -n 60 127.0.0.1")
+            {
+                UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true,
+            })!;
+            Thread.Sleep(500);
+            Assert.False(running.HasExited);
+            var backup = Path.Combine(root, "backup");
+
+            Assert.True(DirectorySwap.Apply(install, MakeInstall(root, "incoming", "new"), backup));
+            Assert.Equal("program new", File.ReadAllText(program));
+            Assert.Equal(oldBytes, File.ReadAllBytes(Path.Combine(backup, "Baddel.exe")));
+            Assert.False(running.HasExited);
+
+            Assert.True(DirectorySwap.Rollback(install, backup));
+            Assert.Equal(oldBytes, File.ReadAllBytes(program));
+            Assert.False(running.HasExited);
+
+            Assert.True(DirectorySwap.Apply(install, MakeInstall(root, "incoming2", "new"), backup));
+            // Still running: the old file cannot be deleted yet, and that is not an error.
+            DirectorySwap.Commit(backup);
+            Assert.True(File.Exists(Path.Combine(backup, "Baddel.exe")));
+            Assert.Equal("program new", File.ReadAllText(program));
+
+            running.Kill(entireProcessTree: true);
+            running.WaitForExit();
+            Thread.Sleep(300);
+            DirectorySwap.Commit(backup);
+            Assert.False(Directory.Exists(backup));
+        }
+        finally
+        {
+            try
+            {
+                if (running is { HasExited: false }) running.Kill(entireProcessTree: true);
+                running?.WaitForExit(5000);
+                Thread.Sleep(300);
+            }
+            catch (InvalidOperationException)
+            {
+            }
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     [Fact]
     public void PackageArchiveIsExtractedSafelyAndItsChecksumsAreChecked()
     {

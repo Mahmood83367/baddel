@@ -155,6 +155,21 @@ jobs:
           if (-not (Select-String -Path "$dir/LICENSE.txt" -Pattern 'Copyright \(c\) 2026 Mahmood' -Quiet)) { throw "license notice missing" }
           "PACKAGED_EXE=$dir/Baddel.exe" | Out-File $env:GITHUB_ENV -Append
           "PACKAGED_SHELL_SCRIPT=$dir/shell/baddel.ps1" | Out-File $env:GITHUB_ENV -Append
+      # How a version being replaced asks the new one whether it starts: the
+      # packaged program must confirm its own version and refuse any other.
+      - name: Update probe of the packaged app
+        shell: pwsh
+        run: |
+          $version = (Get-Content VERSION -Raw).Trim()
+          $right = Start-Process $env:PACKAGED_EXE -ArgumentList "--update-probe", $version -Wait -PassThru
+          if ($right.ExitCode -ne 0) { throw "probe refused its own version: $($right.ExitCode)" }
+          $wrong = Start-Process $env:PACKAGED_EXE -ArgumentList "--update-probe", "0.0.1" -Wait -PassThru
+          if ($wrong.ExitCode -ne 3) { throw "probe accepted another version: $($wrong.ExitCode)" }
+          $line = "dist/update-offer.txt"
+          $check = Start-Process $env:PACKAGED_EXE -ArgumentList "--check-updates", "stable", "--out", $line -Wait -PassThru
+          Get-Content $line
+          if (-not (Select-String -Path $line -Pattern 'automaticInstallationPossible=False' -Quiet)) { throw "a trusted update key is compiled in" }
+          if (Select-String -Path $line -Pattern 'offer=Installable' -Quiet) { throw "an update is installable without a trusted key" }
       # The command PSReadLine and Claude Code call, run the way the script runs
       # it: redirected UTF-8 input and output. The interactive PSReadLine check
       # needs a real console (tools/terminal-check.py pwsh, see docs/TESTING.md).

@@ -62,6 +62,19 @@ From the first release signed with a Developer ID onwards, macOS recognises
 Baddel by that identity and keeps the approval across updates. If the signing
 team ever changes, one more approval will be needed.
 
+## Updates
+
+From 0.3.0, **Check for Updates…** in the menu can install a new version:
+it downloads the installer package, verifies that it is signed by HEALTH 360
+AI LTD and notarized by Apple, and opens it in the macOS Installer, which asks
+for an administrator password. Baddel quits for the installation and opens
+again afterwards. Details, and what happens when an update is interrupted, are
+in the [updates guide](UPDATES.md).
+
+Version 0.2.2 and earlier cannot do this. Upgrade from them once by hand with
+the installer package from the releases page; settings, clipboard history, the
+Accessibility approval and Open at Login are kept.
+
 ## Open at login
 
 Available from 0.2.1. Off by default. To turn it on: menu bar icon → **Settings…** → **Open Baddel

@@ -5,6 +5,91 @@ means the check produced the expected text or the expected refusal; nothing
 here is inferred. The first part covers what 0.2.0 added; the sections after
 it are the 0.1.0 record, which still applies.
 
+## Added in 0.3.0
+
+### In-app updates
+
+**Rules shared by all platforms** (`shared/fixtures/update-offers.json`, run by
+the Swift and the C# test suites): 19 situations of what a release offers an
+installation, including a release without the right file, a file outside the
+release's own downloads, a missing or malformed checksum, a newer preview on
+the stable channel, and Windows and Linux packages with and without a trusted
+key and a signed manifest.
+
+**macOS, automated** (`swift test`, 48 tests; and
+`macos/scripts/update-verify-check.sh`, run on the release Mac and on a
+GitHub-hosted macOS 15 runner against the published, notarized
+`Baddel-0.2.2-macos-universal.pkg`). Every case asks the built app whether it
+would accept a file; nothing is installed or opened.
+
+| Check | Result |
+|---|---|
+| The notarized installer is accepted | Passed |
+| The same file under another version number | Refused |
+| One changed byte in the payload | Refused |
+| A download that was cut short | Refused |
+| The same contents repackaged without a signature | Refused |
+| A package with a script added | Refused |
+| A file that is not a package; a missing file | Refused |
+| Empty updates folder at start: nothing to do | Passed |
+| Interrupted download: partial file removed, nothing offered | Passed |
+| Installation started, old version still running: offered again | Passed |
+| Waiting package altered: discarded | Passed |
+| New version running: finished, folder emptied | Passed |
+| A record pointing outside the updates folder: discarded | Passed |
+
+**macOS, live, on the release Mac** (macOS 26.5.2), with a build of this
+branch told to regard itself as 0.2.1:
+
+| Check | Result |
+|---|---|
+| `--update-offer stable`: the public release list offers 0.2.2 as installable, with the published file's size (1,867,096 bytes) and SHA-256 | Passed |
+| `--update-fetch stable`: the published installer is downloaded from GitHub, verified (hash, Developer ID Installer of team 7NGNGSXQK5, notarization, contents, version) and left ready to install | Passed |
+| `--update-pending` after that: resumable; after altering the file: discarded; as version 0.2.2: completed and cleaned | Passed |
+
+**Windows and Linux rules, automated** (`dotnet test`, 43 core tests on
+`windows-latest` and on Ubuntu 24.04, 8 Linux-layer tests). The release in
+these tests exists only in memory, and its manifest is signed with a key that
+is generated for the test run and discarded; no request leaves the process.
+
+| Check | Result |
+|---|---|
+| Successful upgrade: offer, signed manifest, download, verification, unpacking, swap, the new version's start, old files removed; settings untouched; only the release list, manifest, signature and package requested | Passed |
+| Package changed by one byte, longer than stated, or shorter | Refused; nothing left on disk |
+| Package and release checksum swapped together, manifest unchanged | Refused before any download |
+| Manifest changed by one byte; signed by another key; damaged signature; manifest or signature missing | Refused before any download |
+| The app as shipped (no trusted key) | Nothing offered for installation; a manifest is refused |
+| Preview manifest presented on the stable channel; manifest for another version than the release; not newer than the running version (downgrade); version that is not a version | Refused |
+| Connection lost half-way; cancelled | Partial file removed |
+| Killed during download | Partial file removed at next start |
+| Verified, not installed | Offered again; the manifest is confirmed again and the file reused |
+| Waiting package altered | Discarded |
+| Swap cut off after old files were moved aside | Old version put back at next start; package kept |
+| New version does not start | Old version put back; files only the new version had are removed |
+| Package altered between verification and unpacking; folder of another version inside | Refused |
+| ZIP or tar entry outside the target folder; a link in the tar; loose files | Refused |
+| **On Windows:** the program being replaced is running (a copy of `cmd.exe`): moved aside, moved back, moved aside again; its file is removed only after it exits | Passed |
+| **On Linux:** per-user installation updated with the real `install.sh` in a throwaway home; a new version that does not start, or reports another version, is put back; settings and the launcher link unchanged | Passed |
+| Packaged `Baddel.exe --update-probe`: confirms its own version, refuses another; the packaged app has no trusted key and offers nothing as installable | Passed |
+| `tools/update-manifest.py`: write, sign, verify; another key, a changed manifest, a changed, missing or extra-byte package, a damaged signature, a pre-release on the stable channel | 12 checks passed |
+
+Not done:
+
+- **A real installation through the macOS Installer.** It needs an
+  administrator password. Everything up to opening the Installer was run;
+  the hand-off itself, Baddel quitting, and reopening afterwards were not.
+  Installing and upgrading with the same package format is exercised in CI
+  with the unsigned test package (see 0.2.1).
+- **The macOS update windows as a person uses them** (progress, Cancel,
+  Install Now, Later). The same steps were run through the command-line modes.
+- **Any real upgrade on Windows or Linux.** No update signing key exists, so
+  the shipped apps cannot be made to install anything. The Windows dialogs and
+  the progress window, the hand-over from the old process to the new one, and
+  `baddel --update` against a real release were not run. The file operations
+  under them were, as listed above.
+- **An update from 0.2.2**: that version has no installer, so there is nothing
+  to test; the upgrade from it is manual.
+
 ## Added in 0.2.2
 
 ### Developer ID signing of the macOS app and installer

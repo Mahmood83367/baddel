@@ -171,6 +171,35 @@ Publishing is a manual step, from the release commit on `main` only:
 4. Mark it as a pre-release for a preview, so that it reaches the preview
    update channel only.
 5. State the signing status from the table above in the release notes.
+6. Check the macOS in-app update path against the published installer:
+   `macos/scripts/update-verify-check.sh <the published .pkg> <VERSION>`, and
+   with a build of the previous version,
+   `Baddel --update-offer stable --as-version <previous version>` must answer
+   `offer=installable` with the published file's size and SHA-256.
+
+### The update manifest (Windows and Linux)
+
+Not part of a release until an update signing key exists; see
+[UPDATES.md](UPDATES.md#what-is-missing-for-windows-and-linux). Once it does,
+after step 2 and before step 3, on the maintainer's own machine:
+
+```bash
+tools/update-manifest.py write stable <VERSION> dist/release
+```
+
+```bash
+tools/update-manifest.py sign dist/release/baddel-update-stable.json <path to the private key>
+```
+
+```bash
+tools/update-manifest.py verify dist/release/baddel-update-stable.json <path to the public key>
+```
+
+Attach `baddel-update-<channel>.json` and its `.sig` to the release with the
+packages. The manifest is written from the files as they will be published,
+so it must be made after the last change to any of them. The private key is
+read by `openssl` only; it is never committed, given to CI, or placed in a
+release. `tools/test-update-manifest.sh` checks the tool with a throwaway key.
 
 Creating the release creates the tag, which starts a CI run on that commit
 with the strict `release-version` job. Check that it passed.
