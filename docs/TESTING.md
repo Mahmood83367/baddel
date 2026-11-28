@@ -49,7 +49,35 @@ What kind of test each of these was, since they are not the same thing:
 | Real Terminal.app window, shell-buffer integration | The real window; zsh's own line editor calling the packaged `Baddel --fix-text` and replacing its buffer, started by zsh, not by a key | Yes |
 | Claude Code in a pseudo-terminal | The real Claude Code and its real external-editor hand-over, with keys sent as bytes to a pseudo-terminal; no Terminal.app window | Yes |
 | Physical shortcut in a real Terminal.app zsh prompt or Claude Code draft | The whole chain from the keyboard | **No**, see below |
-| Windows: real console and Windows Terminal windows, real key presses, the packaged app running | The whole chain on Windows | See "Windows terminal windows" below |
+| Windows: real console and Windows Terminal windows, real key presses, the packaged app running | The whole chain on Windows, for the case that must do nothing | Yes, in CI's desktop session |
+
+### Windows terminal windows
+
+Run by `baddel-wincheck --e2e` in CI, in the interactive desktop session of a
+GitHub-hosted Windows runner (Windows Server, Windows Terminal installed),
+against windows the check opens itself: a classic console (`conhost.exe`) and
+Windows Terminal (`wt.exe`), each running a PowerShell that reads two lines and
+writes them to a file. The **packaged** `Baddel.exe` is running with new
+settings (no shell integration has asked for the key) and the paste option
+on. The check types `igm` and Enter, then `igm` again, presses Baddel's
+shortcut once, then twice 120 ms apart, with real key events, and presses
+Enter. The typing and the Enter are the check's own.
+
+| Check | Classic console | Windows Terminal |
+|---|---|---|
+| Window class recognised as a terminal | `ConsoleWindowClass` | `CASCADIA_HOSTING_WINDOW_CLASS` |
+| The app's focus lookup offers no field | Passed | Passed |
+| The control inside, looked at directly with the paste option on, is not accepted as editable | No control | A UI Automation text control, refused |
+| The second line, after one press and a double press, is exactly the first (three characters); the window is still in front | Passed | Passed |
+
+Not run on the self-hosted Windows runner: its desktop session is
+disconnected and it has no .NET SDK. `baddel-wincheck.exe` is now published by
+CI as one self-contained file so that the same check can be run on any Windows
+desktop: `baddel-wincheck --e2e <extracted Baddel.exe> --out results.txt`.
+
+Not checked on Windows: the PowerShell integration's own correction in a
+window (it needs PSReadLine in an interactive console; the command it calls is
+checked in CI), and third-party terminals.
 
 ### The paste option outside terminals (macOS)
 
