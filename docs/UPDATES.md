@@ -171,7 +171,8 @@ Only then:
   and its inner `SHA256SUMS.txt` is checked. The old files are moved aside,
   the new ones moved in, the program itself last, and the new `Baddel.exe` is
   asked to start and report its version. If it does, it takes over and removes
-  the old files at its start; if it does not, or anything fails on the way,
+  the old files at its start, trying again every second for half a minute
+  while the old version is still closing (after that, at the next start); if it does not, or anything fails on the way,
   the old files are moved back. A swap that is cut off by a crash or power
   loss is undone at the next start, and undoing can itself be interrupted and
   repeated. No installer runs and no administrator right is requested. A

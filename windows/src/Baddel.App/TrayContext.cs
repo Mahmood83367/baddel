@@ -12,6 +12,10 @@ internal sealed class TrayContext : ApplicationContext
     private readonly LayoutStore store = EmbeddedLayouts.LoadWithCustom(AppSettings.CustomLayoutsDirectory);
     private readonly ToolStripMenuItem updateItem = new("Check for updates…");
     private readonly System.Windows.Forms.Timer updateTimer = new() { Interval = 60 * 60 * 1000 };
+    // After an update, the version that was replaced may still be closing; its files
+    // can be removed only once it has gone. Tried again every second for a while.
+    private readonly System.Windows.Forms.Timer leftoversTimer = new() { Interval = 1000 };
+    private int leftoversAttempts;
     private bool updateBusy;
     private readonly HotKeyListener hotKeys = new();
     private readonly StaWorker worker = new();
@@ -264,6 +268,7 @@ internal sealed class TrayContext : ApplicationContext
         {
             case PortableStart.Finished:
                 icon.ShowBalloonTip(6000, "Baddel", $"Baddel was updated to {Program.Version}.", ToolTipIcon.Info);
+                if (PortableUpdate.OwnedWorkFolder(folder, WindowsUpdater.Directory) is not null) RemoveLeftoversSoon(folder);
                 break;
             case PortableStart.RolledBack:
                 icon.ShowBalloonTip(
@@ -273,6 +278,22 @@ internal sealed class TrayContext : ApplicationContext
                 updateItem.Text = $"Install Baddel {waiting}…";
                 break;
         }
+    }
+
+    /// <summary>
+    /// Removes the old files of an update that has finished, once the version that
+    /// was replaced has gone. Only a work folder this updater can prove is its own,
+    /// and marked finished, is touched (<see cref="PortableUpdate.RemoveFinishedLeftovers"/>);
+    /// after 30 tries the next start finishes it.
+    /// </summary>
+    private void RemoveLeftoversSoon(string folder)
+    {
+        leftoversTimer.Tick += (_, _) =>
+        {
+            leftoversAttempts++;
+            if (PortableUpdate.RemoveFinishedLeftovers(folder, WindowsUpdater.Directory) || leftoversAttempts >= 30) leftoversTimer.Stop();
+        };
+        leftoversTimer.Start();
     }
 
     /// <summary>
@@ -483,6 +504,7 @@ internal sealed class TrayContext : ApplicationContext
             icon.Dispose();
             timer.Dispose();
             updateTimer.Dispose();
+            leftoversTimer.Dispose();
             hotKeys.Dispose();
             worker.Dispose();
             dispatcher.Dispose();

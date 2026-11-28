@@ -929,6 +929,18 @@ public static class PortableUpdate
         }
     }
 
+    /// <summary>
+    /// Removes the old files of an update that has finished: the owned work folder,
+    /// and only if it carries the marker <see cref="AtStart"/> writes once the new
+    /// version is running. Never undoes anything. Returns <c>true</c> when no owned
+    /// work folder is left.
+    /// </summary>
+    public static bool RemoveFinishedLeftovers(string installFolder, string updatesDirectory)
+    {
+        if (OwnedWorkFolder(installFolder, updatesDirectory) is not { } work) return true;
+        return File.Exists(Path.Combine(work, FinishedMarker)) && DeleteWork(work, updatesDirectory);
+    }
+
     private static string? StagedFolder(string workFolder)
     {
         var parent = Path.Combine(workFolder, NewName);

@@ -419,11 +419,15 @@ public class UpdateInstallTests
             // never mistaken for an update that was cut off.
             Assert.True(File.Exists(Path.Combine(work, PortableUpdate.PreviousName, DirectorySwap.KeptName, "Baddel.exe")));
             Assert.Equal(PortableStart.Nothing, PortableUpdate.AtStart(install, release.Updates, FakeRelease.Version, UpdateChannel.Stable, UpdatePackageKind.WindowsPortable));
+            // The running app's retry while the old version is still there: nothing is undone.
+            Assert.False(PortableUpdate.RemoveFinishedLeftovers(install, release.Updates));
             Assert.Equal("program new", File.ReadAllText(program));
 
             running.Kill(entireProcessTree: true);
             running.WaitForExit();
             Thread.Sleep(300);
+            // The retry finishes it, without waiting for the next start.
+            Assert.True(PortableUpdate.RemoveFinishedLeftovers(install, release.Updates));
             Assert.Equal(PortableStart.Nothing, PortableUpdate.AtStart(install, release.Updates, FakeRelease.Version, UpdateChannel.Stable, UpdatePackageKind.WindowsPortable));
             Assert.False(Directory.Exists(work));
             Assert.Empty(release.UpdatesContent());
@@ -522,6 +526,11 @@ public class UpdateInstallTests
             Assert.False(PortableUpdate.Swap(install, release.Updates));
             Assert.Equal("program old", Read(work, "previous/files/Baddel.exe"));
             Assert.Equal(foreignBefore, Foreign());
+            // The leftovers retry of a running app never removes or undoes a swap that was cut off.
+            var cutOff = Snapshot(install);
+            Assert.False(PortableUpdate.RemoveFinishedLeftovers(install, release.Updates));
+            Assert.Equal(cutOff, Snapshot(install));
+            Assert.Equal(work, PortableUpdate.OwnedWorkFolder(install, release.Updates));
 
             // The next start of the old version puts everything back.
             Assert.Equal(PortableStart.RolledBack, AtStart("0.3.0"));
