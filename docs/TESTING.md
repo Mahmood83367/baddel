@@ -47,7 +47,7 @@ branch told to regard itself as 0.2.1:
 | `--update-fetch stable`: the published installer is downloaded from GitHub, verified (hash, Developer ID Installer of team 7NGNGSXQK5, notarization, contents, version) and left ready to install | Passed |
 | `--update-pending` after that: resumable; after altering the file: discarded; as version 0.2.2: completed and cleaned | Passed |
 
-**Windows and Linux rules, automated** (`dotnet test`, 43 core tests on
+**Windows and Linux rules, automated** (`dotnet test`, 44 core tests on
 `windows-latest` and on Ubuntu 24.04, 8 Linux-layer tests). The release in
 these tests exists only in memory, and its manifest is signed with a key that
 is generated for the test run and discarded; no request leaves the process.
