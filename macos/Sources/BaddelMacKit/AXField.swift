@@ -59,6 +59,14 @@ public final class AXField: EditableField {
     ///   text it shows, is not an edit buffer. The paste option does not change
     ///   that: it is a last resort for a writable field that ignores a write,
     ///   never a way into a field Accessibility cannot write to.
+    ///
+    /// 0.2.2 also accepted, with the paste option on, an element that could be
+    /// read and selected but not written. That shape cannot be told apart from
+    /// text that is merely shown (a terminal's scrollback, a log, the terminal
+    /// pane of an editor in an application no list of terminals names), and a
+    /// paste aimed at such an element lands wherever that application sends
+    /// keyboard input. `macos/scripts/paste-fallback-check.sh` shows both cases
+    /// side by side. Narrowing this is deliberate.
     public var unsupportedReason: String? {
         if TerminalApps.isTerminal(processID: processID) { return "terminal" }
         guard Self.textRoles.contains(role) else { return "notATextElement" }

@@ -7,6 +7,7 @@
 //   baddel-axcheck --pid 123 --mode field --initial in.txt --expected out.txt [--undo]
 //                  [--select LOC,LEN | --caret N] [--arabic arabic-pc] [--tamper]
 import AppKit
+import WebKit
 import BaddelCore
 import BaddelMacKit
 import Foundation
@@ -29,7 +30,7 @@ var arguments = Array(CommandLine.arguments.dropFirst())
 while !arguments.isEmpty {
     let name = arguments.removeFirst()
     guard name.hasPrefix("--") else { fail("unexpected-argument") }
-    if ["--undo", "--tamper", "--sources", "--frontmost", "--select-only", "--compare-only", "--click-undo", "--describe", "--paste", "--composer-check", "--expect-refusal"].contains(name) {
+    if ["--undo", "--tamper", "--sources", "--frontmost", "--select-only", "--compare-only", "--click-undo", "--describe", "--paste", "--composer-check", "--expect-refusal", "--survey", "--web-fixture", "--activate", "--native-fixture"].contains(name) {
         flags.insert(name)
     } else if !arguments.isEmpty {
         options[name] = arguments.removeFirst()
@@ -171,6 +172,148 @@ if flags.contains("--composer-check") {
     exit(outcome == "PASS" && restored ? 0 : 1)
 }
 
+// `--native-fixture --kind KIND --text FILE [--seconds N]` opens a window of
+// this tool's own with one text view holding the fixture text, for checks that
+// need a control of a particular kind in an application that is not a terminal:
+//   editable                 an ordinary editable text view
+//   ignoresWrites            says Accessibility may write to it, and ignores the
+//                            write; typing and pasting work (the case the paste
+//                            option exists for)
+//   readOnlyToAccessibility  editable by typing and pasting, but Accessibility
+//                            may only read it and set the selection
+//   transcript               text that is shown and selectable, not editable
+final class FixtureTextView: NSTextView {
+    var kind = "editable"
+    private static let written: Set<NSAccessibility.Attribute> = [.value, .selectedText]
+    override func accessibilityIsAttributeSettable(_ attribute: NSAccessibility.Attribute) -> Bool {
+        if kind == "readOnlyToAccessibility" || kind == "transcript", Self.written.contains(attribute) { return false }
+        return super.accessibilityIsAttributeSettable(attribute)
+    }
+    override func accessibilitySetValue(_ value: Any?, forAttribute attribute: NSAccessibility.Attribute) {
+        if kind != "editable", Self.written.contains(attribute) { return }
+        super.accessibilitySetValue(value, forAttribute: attribute)
+    }
+}
+if flags.contains("--native-fixture") {
+    let app = NSApplication.shared
+    app.setActivationPolicy(.regular)
+    let window = NSWindow(
+        contentRect: NSRect(x: 80, y: 80, width: 520, height: 200), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+    let kind = options["--kind"] ?? "editable"
+    // Command-V reaches a text view through the Edit menu's Paste item.
+    let menu = NSMenu()
+    let editItem = NSMenuItem()
+    let edit = NSMenu(title: "Edit")
+    edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+    editItem.submenu = edit
+    menu.addItem(editItem)
+    app.mainMenu = menu
+    window.title = "Baddel check fixture (\(kind))"
+    let view = FixtureTextView(frame: window.contentView!.bounds)
+    view.kind = kind
+    view.autoresizingMask = [.width, .height]
+    view.isRichText = false
+    view.string = options["--text"].flatMap { try? String(contentsOfFile: $0, encoding: .utf8) } ?? ""
+    view.isEditable = kind != "transcript"
+    view.isSelectable = true
+    window.contentView!.addSubview(view)
+    window.makeKeyAndOrderFront(nil)
+    app.activate(ignoringOtherApps: true)
+    window.makeFirstResponder(view)
+    print("pid=\(ProcessInfo.processInfo.processIdentifier)")
+    fflush(stdout)
+    // The text at the end, for the script that started this, as a hash only.
+    let seconds = Double(options["--seconds"] ?? "") ?? 30
+    DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
+        if let out = options["--final-text"] { try? view.string.write(toFile: out, atomically: true, encoding: .utf8) }
+        exit(0)
+    }
+    app.run()
+}
+
+// `--web-fixture [--seconds N]` opens a window of this tool's own with a web
+// view holding synthetic controls: a rich-text box, a plain text area and a
+// block of read-only text. Other checks are pointed at its pid.
+if flags.contains("--web-fixture") {
+    let app = NSApplication.shared
+    app.setActivationPolicy(.regular)
+    let window = NSWindow(
+        contentRect: NSRect(x: 80, y: 80, width: 520, height: 320), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+    window.title = "Baddel check fixture"
+    let web = WKWebView(frame: window.contentView!.bounds)
+    web.autoresizingMask = [.width, .height]
+    window.contentView!.addSubview(web)
+    let focus = options["--focus"] ?? "rich"
+    web.loadHTMLString("""
+        <html><body style="font: 14px -apple-system">
+        <p id="shown">BADDEL-FIXTURE-SHOWN-TEXT that nobody can edit.</p>
+        <div id="rich" contenteditable="true" role="textbox" aria-multiline="true" aria-label="rich"
+             style="border:1px solid #888; min-height:60px; padding:4px"></div>
+        <textarea id="plain" aria-label="plain" rows="3" cols="50"></textarea>
+        <script>document.getElementById("\(focus)").focus();</script>
+        </body></html>
+        """, baseURL: nil)
+    window.makeKeyAndOrderFront(nil)
+    if flags.contains("--activate") { app.activate(ignoringOtherApps: true) }
+    window.makeFirstResponder(web)
+    print("pid=\(ProcessInfo.processInfo.processIdentifier)")
+    fflush(stdout)
+    let seconds = Double(options["--seconds"] ?? "") ?? 30
+    DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { exit(0) }
+    app.run()
+}
+
+// `--survey --pid N` walks an app's windows and counts its text elements by
+// what Accessibility allows on them. It reads attributes only: no text is read
+// into the output, nothing is focused, selected or written. For each element
+// that can be selected but not written ("paste-only") it prints the evidence
+// that would tell an edit field from text that is merely shown.
+if flags.contains("--survey") {
+    guard let pid = options["--pid"].flatMap({ pid_t($0) }) else { fail("missing--pid") }
+    let application = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(application, 2)
+    let running = NSRunningApplication(processIdentifier: pid)
+    WebAccessibility.wake(processID: pid, bundleURL: running?.bundleURL)
+    Thread.sleep(forTimeInterval: 1.2)
+    func value(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+        var result: CFTypeRef?
+        return AXUIElementCopyAttributeValue(element, name as CFString, &result) == .success ? result : nil
+    }
+    func settable(_ element: AXUIElement, _ name: String) -> Bool {
+        var result: DarwinBoolean = false
+        return AXUIElementIsAttributeSettable(element, name as CFString, &result) == .success && result.boolValue
+    }
+    var queue = (value(application, "AXWindows") as? [AXUIElement]) ?? []
+    var visited = 0
+    var writable = 0, pasteOnly = 0, readOnly = 0
+    var lines: [String] = []
+    while !queue.isEmpty, visited < 8000 {
+        let element = queue.removeFirst()
+        visited += 1
+        queue.append(contentsOf: (value(element, "AXChildren") as? [AXUIElement]) ?? [])
+        let field = AXField(element: element)
+        guard field.isTextElement else { continue }
+        if settable(element, "AXValue") || settable(element, "AXSelectedText") {
+            writable += 1
+        } else if settable(element, "AXSelectedTextRange"), value(element, "AXValue") is String {
+            pasteOnly += 1
+            let editable = value(element, "AXEditableAncestor") != nil || value(element, "AXHighestEditableAncestor") != nil
+            let length = (value(element, "AXNumberOfCharacters") as? Int) ?? -1
+            if lines.count < 12 {
+                lines.append("pasteOnly role=\(field.role) subrole=\(field.subrole.isEmpty ? "-" : field.subrole) "
+                    + "editableAncestor=\(editable) focusedSettable=\(settable(element, "AXFocused")) characters=\(length) "
+                    + "decision=\(field.unsupportedReason ?? "supported")")
+            }
+        } else {
+            readOnly += 1
+        }
+    }
+    print("app=\(running?.bundleIdentifier ?? "-") terminal=\(TerminalApps.isTerminal(processID: pid)) visited=\(visited) "
+        + "textElements writable=\(writable) pasteOnly=\(pasteOnly) readOnly=\(readOnly)")
+    lines.forEach { print($0) }
+    exit(0)
+}
+
 // `--expect-refusal --pid N` runs the real correction engine, with the paste
 // option on, against whatever is focused in that app, once for each mode, and
 // requires every run to be refused with nothing changed. Used against terminal
@@ -294,6 +437,8 @@ guard let arabic = store.layout(id: options["--arabic"] ?? "arabic-pc"), let lat
 else { fail("unknown-layout") }
 
 let focus = AXFocusProvider(processID: pid)
+// `--paste` runs the engine as with the paste option on in Settings.
+focus.pasteFallback = flags.contains("--paste") ? PasteFallback() : nil
 guard let field = focus.focusedField() as? AXField else { fail("no-focused-element") }
 print("role=\(field.role) subrole=\(field.subrole.isEmpty ? "-" : field.subrole)")
 print("secure=\(field.isSecure) editableText=\(field.isEditableText)")
