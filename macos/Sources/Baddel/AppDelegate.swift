@@ -107,6 +107,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard !recordingShortcut else { return }
         let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
         let pass = TerminalSharing.isActive(settings: settings) && TerminalSharing.isTerminal(bundleID: front, settings: settings)
+        // Coming to a terminal drops any press that was still waiting to run.
+        if TerminalSharing.isTerminal(bundleID: front, settings: settings) { coordinator?.settingsChanged() }
         if pass {
             if hotKeys.isRegistered { hotKeys.unregister() }
             passedToTerminal = true

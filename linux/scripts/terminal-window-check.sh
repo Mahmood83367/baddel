@@ -144,6 +144,12 @@ for TERMINAL in "$@"; do
   start_app
   layout 0; clear_line; xdotool type --delay 20 'echo ugd;l'; shortcut 1
   check "$TERMINAL: with sharing off the global shortcut is consumed before the terminal" "$(buffer)" 'echo ugd;l'
+  # ...and Baddel itself, holding the shortcut, changes nothing in the terminal:
+  # no correction is made there, on one press or on two.
+  shortcut 2
+  check "$TERMINAL: Baddel refuses the terminal itself; the command line is untouched after more presses" "$(buffer)" 'echo ugd;l'
+  check "$TERMINAL: no correction was made through the desktop path" "$(grep -c 'event=Corrected' "$LOG")" 0
+  say "  app said: $(grep 'event=Rejected' "$LOG" | tail -1 | cut -c1-160)"
   stop_app
 
   # 2. Sharing automatic (the default): the grab is released while the terminal has the focus.

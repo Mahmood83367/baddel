@@ -110,6 +110,7 @@ internal static class Atspi
     internal const int StateFocused = 12;
     internal const int StateSensitive = 24;
     internal const int RolePasswordText = 40;
+    internal const int RoleTerminal = 60;
     internal const int CoordScreen = 0;
 
     [StructLayout(LayoutKind.Sequential)]

@@ -5,6 +5,54 @@ means the check produced the expected text or the expected refusal; nothing
 here is inferred. The first part covers what 0.2.0 added; the sections after
 it are the 0.1.0 record, which still applies.
 
+## Added in 0.2.3
+
+### Terminals are refused by the desktop shortcut
+
+**The report (0.2.2, macOS):** in Terminal.app the shortcut inserted converted
+scrollback at the zsh prompt, and in Claude Code it appended text and created
+`[Pasted text …]` blocks.
+
+**Cause.** Terminal's window is an `AXTextArea` whose value is the whole
+scrollback. It cannot be written through Accessibility, but its selection can
+be set. 0.2.2 accepted such an element when the paste option was on, selected
+a range of scrollback and pasted the conversion, which a terminal delivers to
+the command line or to the running program.
+
+Checked on macOS 26.5.2 against **real Terminal.app windows** (Terminal 2.15),
+opened for the check with sentinel lines as scrollback. No key was pressed in
+them; an unsent `igm` was placed on the zsh prompt by zsh itself (`print -z`).
+
+| Check | Result |
+|---|---|
+| 0.2.2 logic, paste option on, real Terminal window (`AXTextArea`, 2621 characters of scrollback, value not writable, selection settable) | Classified `supported`: the fault, reproduced |
+| Fixed logic, same window | `terminal`: refused |
+| The real correction engine with the paste option on, four runs alternating last-word and whole-field (`baddel-axcheck --expect-refusal`) | Refused every time (`unsupportedField`, detail `terminal`); window text unchanged |
+| The same against a real Terminal window running **real Claude Code 2.1.332** (throwaway configuration) | Refused every time; screen unchanged, no Arabic text, no pasted-text block |
+| Real Terminal.app zsh with the packaged integration: `igm` → one press | `هلو` exactly (6 bytes) |
+| …then zsh's undo | `igm` again |
+| …then pressing again | `هلو`, alone |
+| The window afterwards, read back: 40 sentinel lines, one prompt, the prompt line is exactly `BADDEL-CHECK-PROMPT> هلو`, no pasted-text block, no "command not found" | Passed |
+| Claude Code composer in a pseudo-terminal: `igm` pressed three times gives the conversion, `igm`, the conversion; never duplicated; no pasted-text block; undo steps back | Passed |
+| Linux, real xterm, xfce4-terminal and GNOME Terminal windows in CI: with Baddel holding the shortcut, one press and two more presses leave the command line untouched and no correction is logged | In CI |
+
+Also changed: a text area that Accessibility cannot write to is never accepted
+on macOS, with or without the paste option; the paste path is refused in a
+terminal on macOS and Windows; Windows refuses terminal windows by window class
+before reading anything; Linux refuses the accessibility role "terminal".
+
+Not verified:
+
+- **A physical press of the shortcut in Terminal.app.** I may not type into
+  terminal applications on this Mac, and the installed 0.2.2 was running and
+  holding the same shortcut, so a real press would have triggered the faulty
+  version. The engine was run directly against the real windows instead.
+- **A real Claude Code draft inside Terminal.app.** A draft can only be put
+  there by typing. The refusal was checked against Claude Code's real screen
+  in Terminal, and the draft path in a pseudo-terminal.
+- **Windows Terminal.** The Windows change is covered by unit tests of the
+  window-class rule; no Windows Terminal window was available.
+
 ## Added in 0.2.2
 
 ### Developer ID signing of the macOS app and installer

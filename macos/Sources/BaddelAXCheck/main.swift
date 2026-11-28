@@ -11,6 +11,13 @@ import BaddelCore
 import BaddelMacKit
 import Foundation
 
+/// The raw Accessibility value of a field, for fingerprinting only.
+func AX_readValue(_ field: AXField) -> String? {
+    var value: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(field.element, kAXValueAttribute as CFString, &value) == .success else { return nil }
+    return value as? String
+}
+
 func fail(_ message: String) -> Never {
     print("result=FAIL \(message)")
     exit(1)
@@ -22,7 +29,7 @@ var arguments = Array(CommandLine.arguments.dropFirst())
 while !arguments.isEmpty {
     let name = arguments.removeFirst()
     guard name.hasPrefix("--") else { fail("unexpected-argument") }
-    if ["--undo", "--tamper", "--sources", "--frontmost", "--select-only", "--compare-only", "--click-undo", "--describe", "--paste", "--composer-check"].contains(name) {
+    if ["--undo", "--tamper", "--sources", "--frontmost", "--select-only", "--compare-only", "--click-undo", "--describe", "--paste", "--composer-check", "--expect-refusal"].contains(name) {
         flags.insert(name)
     } else if !arguments.isEmpty {
         options[name] = arguments.removeFirst()
@@ -162,6 +169,41 @@ if flags.contains("--composer-check") {
     print("composerRestoredToEmpty=\(restored)")
     print("result=\(outcome)")
     exit(outcome == "PASS" && restored ? 0 : 1)
+}
+
+// `--expect-refusal --pid N` runs the real correction engine, with the paste
+// option on, against whatever is focused in that app, once for each mode, and
+// requires every run to be refused with nothing changed. Used against terminal
+// windows: the focused "field" there is the scrollback. The text is compared
+// by length and hash only and is never printed.
+if flags.contains("--expect-refusal") {
+    guard let pid = options["--pid"].flatMap({ pid_t($0) }) else { fail("missing--pid") }
+    let provider = AXFocusProvider(processID: pid)
+    provider.pasteFallback = PasteFallback()
+    func fingerprint() -> String {
+        guard let field = provider.focusedField() as? AXField,
+              let text = AX_readValue(field) else { return "unreadable" }
+        return "\(text.utf16.count):\(text.hashValue)"
+    }
+    let pair = LayoutPair(latin: store.layout(id: "us-english")!, arabic: store.layout(id: "arabic-mac")!)
+    let before = fingerprint()
+    var refused = true
+    for mode in [CorrectionEngine.Mode.selectionOrLastWord, .wholeField, .selectionOrLastWord, .wholeField] {
+        let engine = CorrectionEngine(planner: CorrectionPlanner(pair: pair), focus: provider, layouts: InertLayoutSwitcher(script: .latin))
+        engine.switchesLayout = false
+        let captured = provider.focusedField()
+        switch engine.correct(mode: mode, capturedField: captured) {
+        case .success:
+            refused = false
+            print("mode=\(mode.rawValue) outcome=CORRECTED")
+        case .failure(let rejection):
+            print("mode=\(mode.rawValue) outcome=refused reason=\(rejection.rawValue) detail=\((captured as? AXField)?.unsupportedReason ?? "-")")
+        }
+    }
+    let unchanged = fingerprint() == before
+    print("textUnchanged=\(unchanged)")
+    print("result=\(refused && unchanged ? "PASS" : "FAIL")")
+    exit(refused && unchanged ? 0 : 1)
 }
 
 if flags.contains("--frontmost") {

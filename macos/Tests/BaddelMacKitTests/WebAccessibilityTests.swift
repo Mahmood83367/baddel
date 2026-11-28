@@ -56,3 +56,30 @@ final class WebAccessibilityTests: XCTestCase {
         XCTAssertEqual(WebAccessibility.wake(processID: 1, bundleURL: nil), .notApplicable)
     }
 }
+
+/// Baddel never edits a terminal through Accessibility: what a terminal window
+/// exposes as text is screen and scrollback, not an edit buffer.
+final class TerminalAppsTests: XCTestCase {
+    func testKnownTerminalsAreRecognised() {
+        for id in ["com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty", "net.kovidgoyal.kitty", "dev.warp.Warp-Stable"] {
+            XCTAssertTrue(TerminalApps.isTerminal(bundleID: id), id)
+        }
+        for id in ["com.apple.TextEdit", "com.anthropic.claudefordesktop", "com.openai.codex", "com.apple.Safari", ""] {
+            XCTAssertFalse(TerminalApps.isTerminal(bundleID: id), id)
+        }
+        XCTAssertFalse(TerminalApps.isTerminal(bundleID: nil))
+    }
+
+    func testUserCanAddATerminal() {
+        let before = TerminalApps.additional
+        defer { TerminalApps.additional = before }
+        XCTAssertFalse(TerminalApps.isTerminal(bundleID: "example.terminal"))
+        TerminalApps.additional = ["example.terminal"]
+        XCTAssertTrue(TerminalApps.isTerminal(bundleID: "example.terminal"))
+    }
+
+    /// A process that is not an application at all is not a terminal either.
+    func testUnknownProcessIsNotATerminal() {
+        XCTAssertFalse(TerminalApps.isTerminal(processID: 1))
+    }
+}

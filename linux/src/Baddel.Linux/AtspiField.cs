@@ -73,8 +73,13 @@ public sealed class AtspiField : IEditableField
     public bool IsEditableText => UnsupportedReason is null;
 
     /// <summary>Why this element cannot be corrected, as a code that is safe to log, or <c>null</c>.</summary>
+    /// <remarks>
+    /// A terminal is refused whatever interfaces it offers: its text is screen and
+    /// scrollback, not an edit buffer. The Bash integration is the way in there.
+    /// </remarks>
     public string? UnsupportedReason =>
-        text == IntPtr.Zero ? "noTextInterface"
+        role == Atspi.RoleTerminal ? "terminal"
+        : text == IntPtr.Zero ? "noTextInterface"
         : editable == IntPtr.Zero ? "noEditableTextInterface"
         : !HasState(Atspi.StateEditable) ? "notEditable"
         // GTK 3 and Qt report ENABLED; GTK 4 reports only SENSITIVE for a usable field.
