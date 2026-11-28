@@ -55,6 +55,7 @@ branch told to regard itself as 0.2.1:
 | `--update-offer stable`: the public release list offers 0.2.2 as installable, with the published file's size (1,867,096 bytes) and SHA-256 | Passed |
 | `--update-fetch stable`: the published installer is downloaded from GitHub, verified (hash, Developer ID Installer of team 7NGNGSXQK5, notarization, contents, version) and left ready to install | Passed |
 | `--update-pending` after that: resumable; after altering the file: discarded; as version 0.2.2: completed and cleaned | Passed |
+| `--update-handoff` (29 November 2026, throwaway updates folder): the downloaded 0.2.2 installer is checked again and opened in the real macOS Installer, which holds exactly that file; the record says installation started, with the release digest; the watcher that reopens Baddel started and was waiting for the Installer to quit. The Installer was left at its first page; nothing was installed. (The watcher, started from a command-line session, ended with that session, so the reopening was not observed.) | Passed |
 
 **Windows and Linux rules, automated** (`dotnet test`, 46 core tests on
 `windows-latest` and on Ubuntu 24.04, 10 Linux-layer tests). The release in
@@ -92,21 +93,46 @@ is generated for the test run and discarded; no request leaves the process.
 | Another version installed by hand since the interruption | Left as it is |
 | Something at the copy's place that Baddel did not make; the copy's place is a link to elsewhere; an updates folder others can enter | Not used, not removed, not followed; nothing changed |
 | Packaged `Baddel.exe --update-probe`: confirms its own version, refuses another; the packaged app has no trusted key and offers nothing as installable | Passed |
+| `RemoveFinishedLeftovers`, the running app's retry after an update: never removes or undoes a swap that was cut off; on Windows, refuses while the old program is still running and finishes once it has exited | Passed |
 | `tools/update-manifest.py`: write, sign, verify; another key, a changed manifest, a changed, missing or extra-byte package, a damaged signature, a pre-release on the stable channel | 12 checks passed |
+
+**Windows, packaged, on a GitHub-hosted runner** (`windows-app` job,
+`baddel-wincheck --update-old … --update-new …`; run 46201494549, Windows
+Server build 26100). The packaged app of this version runs from a real
+folder with throwaway settings; a package built from the same source that
+reports version 99.0.0 is handed to the portable installer directly, so the
+signed-manifest step is not part of this check.
+
+| Check | Result |
+|---|---|
+| The old version is running from the folder; its probe answers with its own version and refuses another | Passed |
+| A new version whose program is not a program: reported, and the folder is exactly as before, with the old version still running | Passed |
+| Unpacked, swapped and probed while the old version is running; the program in the folder now answers as the new version | Passed |
+| The old files are set aside, not deleted, until the new version has started | Passed |
+| The new version, started with `--after-update`, waits while the old one is still there; when the old one ends it starts, removes the old files, and leaves nothing in the updates folder | Passed |
+| Every file of the new package is installed unchanged; the files and folders that are not Baddel's, and the settings, are exactly as before | Passed |
+
+The whole check takes about ten seconds. One earlier run (46197115801) stopped
+responding in this step and was cancelled after 48 minutes without output; it
+has not happened again. The step now waits at most eight minutes, writes a
+timestamped progress file, and prints the stacks of every process involved
+if it does not finish.
 
 Not done:
 
 - **A real installation through the macOS Installer.** It needs an
-  administrator password. Everything up to opening the Installer was run;
-  the hand-off itself, Baddel quitting, and reopening afterwards were not.
+  administrator password. The hand-off itself was run: the verified package
+  opens in the Installer and the reopen watcher starts. The installation,
+  and Baddel being reopened after the Installer quits, were not.
   Installing and upgrading with the same package format is exercised in CI
   with the unsigned test package (see 0.2.1).
 - **The macOS update windows as a person uses them** (progress, Cancel,
   Install Now, Later). The same steps were run through the command-line modes.
 - **Any real upgrade on Windows or Linux.** No update signing key exists, so
-  the shipped apps cannot be made to install anything. The Windows dialogs and
-  the progress window, the hand-over from the old process to the new one, and
-  `baddel --update` against a real release were not run. The file operations
+  the shipped apps cannot be made to install anything. The hand-over from the
+  old process to the new one was run with the packaged Windows app in CI (see
+  above); the Windows dialogs and progress window, and `baddel --update`
+  against a real release, were not. The file operations
   under them were, as listed above.
 - **An update from 0.2.2**: that version has no installer, so there is nothing
   to test; the upgrade from it is manual.

@@ -55,8 +55,10 @@ manual step, one time:
    file again, opens it in the macOS **Installer**, and quits so the Installer
    can replace it. The Installer asks for an administrator password; Baddel
    never sees it and runs nothing with elevated rights itself.
-6. When the Installer has finished, Baddel is opened again and says which
-   version is running.
+6. When the Installer has quit, Baddel is opened again and says which
+   version is running. It is never opened while the Installer is still
+   running; if the Installer stays open for more than an hour, open Baddel
+   yourself afterwards.
 
 The package is the same one the download page offers, so an in-app update and
 a manual one end in the same state.

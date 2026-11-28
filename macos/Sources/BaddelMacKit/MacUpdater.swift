@@ -258,12 +258,18 @@ public enum MacUpdater {
     }
 
     /// Starts a small watcher that reopens Baddel from Applications once the
-    /// Installer has quit. It runs nothing else and gives up after ten minutes.
+    /// Installer has quit. It runs nothing else. It never opens Baddel while the
+    /// Installer is still running (the Installer would only ask to close it
+    /// again), and gives up after an hour.
     public static func reopenAfterInstaller() {
         let script = """
             n=0
             sleep 3
-            while /usr/bin/pgrep -x Installer >/dev/null 2>&1 && [ $n -lt 600 ]; do sleep 1; n=$((n+1)); done
+            while /usr/bin/pgrep -x Installer >/dev/null 2>&1; do
+                [ $n -ge 3600 ] && exit 0
+                sleep 1
+                n=$((n+1))
+            done
             [ -d /Applications/Baddel.app ] && /usr/bin/open /Applications/Baddel.app
             """
         let process = Process()

@@ -53,7 +53,7 @@ if let index = CommandLine.arguments.firstIndex(of: "--check-updates") {
 }
 
 // Update commands, for checks and for looking at what the app would do. None
-// of them installs anything or opens the Installer.
+// of them installs anything, and only --update-handoff opens the Installer.
 //   Baddel --update-offer [stable|preview] [--as-version V]
 //       what "Check for Updates" would offer a Baddel of version V
 //   Baddel --update-fetch [stable|preview] [--as-version V]
@@ -66,6 +66,41 @@ if let index = CommandLine.arguments.firstIndex(of: "--check-updates") {
 //       runs the start-up recovery and the hand-off (without opening the
 //       Installer) the way the app does, and reports the longest time the main
 //       thread was kept from running while they worked
+//   Baddel --update-handoff [--as-version V]
+//       for a practical check: takes the package --update-fetch left ready,
+//       checks it again and opens it in the macOS Installer exactly as Install
+//       Now does, starts the watcher that reopens Baddel from Applications when
+//       the Installer quits, and exits. Nothing is installed unless a person
+//       goes through the Installer and enters an administrator password.
+if CommandLine.arguments.contains("--update-handoff") {
+    let rest = CommandLine.arguments
+    func value(after flag: String) -> String? { rest.firstIndex(of: flag).flatMap { rest.indices.contains($0 + 1) ? rest[$0 + 1] : nil } }
+    let version = value(after: "--as-version") ?? "0.0.1"
+    guard case .resumable(let state) = MacUpdater.resolvePending(runningVersion: version, channel: .stable),
+          let package = state.package(kind: .macosInstaller) else {
+        print("handOff=nothingReady")
+        exit(1)
+    }
+    var finished = false
+    var opened = false
+    MacUpdater.handOffInBackground(
+        MacUpdater.directory.appendingPathComponent(state.fileName), package: package, runningVersion: version, channel: .stable
+    ) { result in
+        switch result {
+        case .success:
+            MacUpdater.reopenAfterInstaller()
+            opened = true
+            print("handOff=opened version=\(package.version) file=\(package.fileName)")
+        case .failure(let failure):
+            print("handOff=refused:\(failure.rawValue)")
+        }
+        finished = true
+    }
+    let deadline = Date().addingTimeInterval(120)
+    while !finished, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+    exit(opened ? 0 : 1)
+}
+
 if CommandLine.arguments.contains("--update-responsiveness") {
     let rest = CommandLine.arguments
     func value(after flag: String) -> String? { rest.firstIndex(of: flag).flatMap { rest.indices.contains($0 + 1) ? rest[$0 + 1] : nil } }
