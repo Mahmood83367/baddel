@@ -129,7 +129,7 @@ public sealed class UpdateFlow
             if (File.Exists(final) && UpdateFile.Matches(final, package))
             {
                 // Downloaded earlier and still exactly the file the release describes.
-                new UpdateState(package.Version, package.FileName, UpdateStage.Verified, current).Save(directory);
+                UpdateState.For(package, UpdateStage.Verified, current, channel).Save(directory);
                 return new PreparedUpdate(package, final, null);
             }
             UpdateState.Clear(directory);
@@ -174,7 +174,7 @@ public sealed class UpdateFlow
                 return new PreparedUpdate(package, null, UpdateFailure.PackageMismatch);
             }
             File.Move(partial, final, overwrite: true);
-            new UpdateState(package.Version, package.FileName, UpdateStage.Verified, current).Save(directory);
+            UpdateState.For(package, UpdateStage.Verified, current, channel).Save(directory);
             return new PreparedUpdate(package, final, null);
         }
         catch (OperationCanceledException)

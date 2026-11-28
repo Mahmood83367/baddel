@@ -38,17 +38,12 @@ internal static class WindowsUpdater
         {
             return "This copy of Baddel is not running from its own folder, so it cannot replace itself.";
         }
-        try
+        if (DirectorySwap.ReadChecksums(folder) is null)
         {
-            var probe = Path.Combine(folder, ".baddel-write-check");
-            File.WriteAllText(probe, string.Empty);
-            File.Delete(probe);
-            return null;
+            return "The file SHA256SUMS.txt that came with Baddel is not next to it, so Baddel cannot tell its own files "
+                + "from others in this folder and does not replace anything here.";
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            return "Baddel cannot write to its own folder, so it cannot replace itself there.";
-        }
+        return PortableUpdate.CanWrite(folder) ? null : "Baddel cannot write to its own folder, so it cannot replace itself there.";
     }
 
     public static string Describe(PreparedUpdate prepared) => prepared.Failure switch
@@ -66,36 +61,56 @@ internal static class WindowsUpdater
     /// version. Returns <c>null</c> when the new version is starting (the caller
     /// then exits), or what went wrong, with the previous version back in place.
     /// </summary>
-    public static string? Install(string packageFile, InstallablePackage package)
+    public static string? Install(string packageFile, InstallablePackage package, UpdateChannel channel) =>
+        WhyNotInPlace() ?? Install(InstallFolder!, Directory, packageFile, package, channel, Program.Version, start: true);
+
+    /// <summary>
+    /// The same for any installation folder and updates folder. Only files that the
+    /// installed <c>SHA256SUMS.txt</c> proves to be Baddel's are replaced; anything
+    /// else in the folder is left exactly as it is, and a file in the way stops the
+    /// update before it changes anything.
+    /// </summary>
+    public static string? Install(
+        string folder, string updates, string packageFile, InstallablePackage package, UpdateChannel channel, string currentVersion, bool start)
     {
-        if (WhyNotInPlace() is { } obstacle) return obstacle;
-        var folder = InstallFolder!;
-        var work = Path.Combine(folder, PortableUpdate.WorkFolderName);
-        var staged = PortableUpdate.Stage(packageFile, work, package);
-        if (staged is null || !File.Exists(Path.Combine(staged, "Baddel.exe")))
+        var staged = PortableUpdate.Stage(packageFile, folder, updates, package);
+        if (staged.Folder is null)
         {
-            PortableUpdate.DeleteFolder(work);
-            UpdateState.Clear(Directory);
-            return "The downloaded package did not pass its checks after unpacking, so it was deleted. Nothing was installed.";
+            switch (staged.Refusal)
+            {
+                case "unfinishedUpdate":
+                    return "An earlier update of this folder was interrupted and has not been undone yet. Restart Baddel, then try again.";
+                case "foreignFile":
+                    return $"The update was not installed, because Baddel cannot tell whether \"{staged.Conflict}\" in its folder is its own file: "
+                        + "it is not an unchanged file of the installed version. Nothing was changed. Download the new version from the "
+                        + "release page and extract it into a folder of its own.";
+                case "notWritable":
+                    return "Baddel cannot write to its own folder, so nothing was changed.";
+                default:
+                    UpdateState.Clear(updates);
+                    return "The downloaded package did not pass its checks after unpacking, so it was deleted. Nothing was installed.";
+            }
         }
-        var state = new UpdateState(package.Version, package.FileName, UpdateStage.Installing, Program.Version);
-        state.Save(Directory);
-        if (!PortableUpdate.Swap(folder, work))
+        var state = UpdateState.For(package, UpdateStage.Installing, currentVersion, channel);
+        state.Save(updates);
+        if (!PortableUpdate.Swap(folder, updates))
         {
-            PortableUpdate.DeleteFolder(work);
-            (state with { Stage = UpdateStage.Verified }).Save(Directory);
-            return "Baddel's files could not be replaced (is the folder open in another program?). Nothing was changed.";
+            // Swap puts back whatever it had moved before it reports failure.
+            PortableUpdate.Undo(folder, updates);
+            (state with { Stage = UpdateStage.Verified }).Save(updates);
+            return "Baddel's files could not be replaced (is one of them open in another program?). The previous version is in place.";
         }
         var executable = Path.Combine(folder, "Baddel.exe");
         if (!Starts(executable, package.Version))
         {
-            var restored = PortableUpdate.Undo(folder, work);
-            UpdateState.Clear(Directory);
+            var restored = PortableUpdate.Undo(folder, updates);
+            UpdateState.Clear(updates);
             return restored
                 ? "The new version did not start, so the previous version was put back. Nothing else changed."
                 : "The new version did not start, and the previous version could not be put back completely. "
-                  + "Download Baddel again from the release page and extract it over this folder.";
+                  + "Its files are kept in the folder whose name starts with .baddel-update- inside Baddel's folder; restart Baddel to try again.";
         }
+        if (!start) return null;
         try
         {
             Process.Start(new ProcessStartInfo(executable, "--after-update") { UseShellExecute = false, WorkingDirectory = folder });
@@ -103,11 +118,11 @@ internal static class WindowsUpdater
         }
         catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or IOException or InvalidOperationException)
         {
-            var restored = PortableUpdate.Undo(folder, work);
-            UpdateState.Clear(Directory);
+            var restored = PortableUpdate.Undo(folder, updates);
+            UpdateState.Clear(updates);
             return restored
                 ? "The new version could not be started, so the previous version was put back."
-                : "The new version could not be started. Download Baddel again from the release page.";
+                : "The new version could not be started. Restart Baddel to put the previous version back.";
         }
     }
 

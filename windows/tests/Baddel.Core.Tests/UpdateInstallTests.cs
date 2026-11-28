@@ -117,48 +117,101 @@ public class UpdateInstallTests
     }
 
     [Fact]
-    public void InterruptedUpdateIsResolvedAtStart()
+    public void WaitingUpdateIsHeldToTheRecordedReleaseDigestAcrossRestart()
     {
         var directory = Directory.CreateTempSubdirectory("baddel-update-test").FullName;
         try
         {
-            bool Intact(string path, UpdateState _) => File.ReadAllText(path) == "package";
-            string[] Names() => Directory.GetFileSystemEntries(directory).Select(Path.GetFileName).OrderBy(n => n).ToArray()!;
+            var name = UpdatePackageKind.WindowsPortable.FileName("0.4.0");
+            var file = Path.Combine(directory, name);
+            var platformChecks = 0;
+            UpdateResolution Resolve(string running = "0.3.0", UpdateChannel channel = UpdateChannel.Stable, bool accepts = true) =>
+                UpdateState.Resolve(directory, running, channel, UpdatePackageKind.WindowsPortable, (_, _) =>
+                {
+                    platformChecks++;
+                    return accepts;
+                }).Resolution;
+            string[] Names() => Directory.GetFileSystemEntries(directory).Select(e => Path.GetFileName(e)!).OrderBy(n => n, StringComparer.Ordinal).ToArray();
 
-            Assert.Equal(UpdateResolution.Nothing, UpdateState.Resolve(directory, "0.3.0", Intact).Resolution);
+            Assert.Equal(UpdateResolution.Nothing, Resolve());
 
             // A download that was cut off leaves only a partial file.
-            File.WriteAllText(Path.Combine(directory, "Baddel-0.4.0.zip.partial"), "half");
-            Assert.Equal(UpdateResolution.Nothing, UpdateState.Resolve(directory, "0.3.0", Intact).Resolution);
+            File.WriteAllText(file + UpdateState.PartialSuffix, "half");
+            Assert.Equal(UpdateResolution.Nothing, Resolve());
             Assert.Empty(Names());
 
-            // Verified but not installed: offered again.
-            var state = new UpdateState("0.4.0", "Baddel-0.4.0.zip", UpdateStage.Installing, "0.3.0");
-            state.Save(directory);
-            File.WriteAllText(Path.Combine(directory, "Baddel-0.4.0.zip"), "package");
-            var resumable = UpdateState.Resolve(directory, "0.3.0", Intact);
+            // What the release said about the file when it was downloaded and verified.
+            File.WriteAllText(file, "package");
+            var digest = UpdateFile.Sha256(file)!.Value;
+            var package = new InstallablePackage(
+                UpdatePackageKind.WindowsPortable, "0.4.0", name, UpdateCheck.OfficialReleasePrefix + $"download/v0.4.0/{name}", digest.Size, digest.Hex,
+                UpdateCheck.OfficialReleasePrefix + "tag/v0.4.0");
+            var state = UpdateState.For(package, UpdateStage.Installing, "0.3.0", UpdateChannel.Stable);
+            void Stage(UpdateState? record = null, string contents = "package")
+            {
+                (record ?? state).Save(directory);
+                File.WriteAllText(Path.Combine(directory, (record ?? state).FileName), contents);
+            }
+
+            // Verified but not installed: offered again after a restart, with the release's own description.
+            Stage();
+            var resumable = UpdateState.Resolve(directory, "0.3.0", UpdateChannel.Stable, UpdatePackageKind.WindowsPortable, (_, _) => true);
             Assert.Equal(UpdateResolution.Resumable, resumable.Resolution);
             Assert.Equal(state, resumable.State);
+            Assert.Equal(package, UpdateState.Load(directory)!.Package(UpdatePackageKind.WindowsPortable));
+            Assert.Equal(new[] { name, UpdateState.RecordName }, Names());
 
-            // Damaged while waiting: discarded.
-            File.WriteAllText(Path.Combine(directory, "Baddel-0.4.0.zip"), "tampered");
-            Assert.Equal(UpdateResolution.Discarded, UpdateState.Resolve(directory, "0.3.0", Intact).Resolution);
+            // The waiting file was replaced: it is not the file of this release, and nothing else is even asked.
+            platformChecks = 0;
+            Stage(contents: "another");
+            Assert.Equal(UpdateResolution.Discarded, Resolve());
+            Assert.Equal(0, platformChecks);
             Assert.Empty(Names());
 
-            // The new version is running: finished and cleaned.
-            state.Save(directory);
-            File.WriteAllText(Path.Combine(directory, "Baddel-0.4.0.zip"), "package");
-            Assert.Equal(UpdateResolution.Completed, UpdateState.Resolve(directory, "0.4.0", Intact).Resolution);
+            // A record from before the digest was kept, or with a damaged one, is never resumed.
+            foreach (var incomplete in new[]
+            {
+                new UpdateState("0.4.0", name, UpdateStage.Verified, "0.3.0"),
+                state with { Sha256 = "abc" },
+                state with { Sha256 = digest.Hex.ToUpperInvariant() },
+                state with { Size = 0 },
+                state with { FileName = "other.zip" },
+            })
+            {
+                Stage(incomplete);
+                Assert.Equal(UpdateResolution.Discarded, Resolve());
+                Assert.Empty(Names());
+            }
+
+            // Downloaded on the preview channel, then the channel was switched: not offered.
+            var preview = state with { Channel = "preview" };
+            Stage(preview);
+            Assert.Equal(UpdateResolution.Resumable, Resolve(channel: UpdateChannel.Preview));
+            Assert.Equal(UpdateResolution.Discarded, Resolve(channel: UpdateChannel.Stable));
             Assert.Empty(Names());
+            Stage();
+            Assert.Equal(UpdateResolution.Discarded, Resolve(channel: UpdateChannel.Preview));
+
+            // The platform's own check refuses the waiting package.
+            Stage();
+            Assert.Equal(UpdateResolution.Discarded, Resolve(accepts: false));
+            Assert.Empty(Names());
+
+            // The new version is running: finished and cleaned. A work record is not the downloader's to remove.
+            Stage();
+            File.WriteAllText(Path.Combine(directory, UpdateState.WorkRecordName), "{}");
+            Assert.Equal(UpdateResolution.Completed, Resolve("0.4.0"));
+            Assert.Equal(new[] { UpdateState.WorkRecordName }, Names());
+            File.Delete(Path.Combine(directory, UpdateState.WorkRecordName));
 
             // Records that point outside the folder, are not versions, or are not JSON.
-            foreach (var bad in new[] { new UpdateState("0.4.0", "../evil", UpdateStage.Verified, "0.3.0"), new UpdateState("latest", "x.zip", UpdateStage.Verified, "0.3.0") })
+            foreach (var bad in new[] { state with { FileName = "../evil" }, state with { Version = "latest" } })
             {
                 bad.Save(directory);
-                Assert.Equal(UpdateResolution.Discarded, UpdateState.Resolve(directory, "0.3.0", (_, _) => true).Resolution);
+                Assert.Equal(UpdateResolution.Discarded, Resolve());
             }
             File.WriteAllText(Path.Combine(directory, UpdateState.RecordName), "not json");
-            Assert.Equal(UpdateResolution.Discarded, UpdateState.Resolve(directory, "0.3.0", (_, _) => true).Resolution);
+            Assert.Equal(UpdateResolution.Discarded, Resolve());
         }
         finally
         {
@@ -166,53 +219,147 @@ public class UpdateInstallTests
         }
     }
 
-    private static string MakeInstall(string root, string name, string version)
+    /// <summary>A made-up installation: three files and the checksum list that vouches for them.</summary>
+    private static string MakeInstall(string root, string name, string version, params (string Relative, string Content)[] extra)
     {
         var folder = Path.Combine(root, name);
-        Directory.CreateDirectory(Path.Combine(folder, "shell"));
-        File.WriteAllText(Path.Combine(folder, "Baddel.exe"), "program " + version);
-        File.WriteAllText(Path.Combine(folder, "README.txt"), "readme " + version);
-        File.WriteAllText(Path.Combine(folder, "shell", "baddel.ps1"), "script " + version);
+        var files = new List<(string Relative, string Content)>
+        {
+            ("Baddel.exe", "program " + version), ("README.txt", "readme " + version), ("shell/baddel.ps1", "script " + version),
+        };
+        files.AddRange(extra);
+        var sums = new StringBuilder();
+        foreach (var (relative, content) in files)
+        {
+            var path = Path.Combine(folder, relative.Replace('/', Path.DirectorySeparatorChar));
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, content);
+            sums.Append(UpdateFile.Sha256(path)!.Value.Hex).Append("  ").Append(relative).Append('\n');
+        }
+        File.WriteAllText(Path.Combine(folder, DirectorySwap.ChecksumsName), sums.ToString());
         return folder;
     }
 
+    /// <summary>Every file under a folder with its contents, and every folder: what "left intact" is checked against.</summary>
+    private static SortedDictionary<string, string> Snapshot(string folder)
+    {
+        var result = new SortedDictionary<string, string>(StringComparer.Ordinal);
+        foreach (var entry in Directory.EnumerateFileSystemEntries(folder, "*", SearchOption.AllDirectories))
+        {
+            var relative = Path.GetRelativePath(folder, entry).Replace(Path.DirectorySeparatorChar, '/');
+            result[relative] = Directory.Exists(entry) ? "<folder>" : Convert.ToHexString(File.ReadAllBytes(entry));
+        }
+        return result;
+    }
+
+    private static void Write(string folder, string relative, string content)
+    {
+        var path = Path.Combine(folder, relative.Replace('/', Path.DirectorySeparatorChar));
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, content);
+    }
+
+    private static string Read(string folder, string relative) => File.ReadAllText(Path.Combine(folder, relative.Replace('/', Path.DirectorySeparatorChar)));
+
+    /// <summary>Things in the same folder that are not Baddel's, some with names Baddel itself might use.</summary>
+    private static void AddForeignFiles(string install)
+    {
+        Write(install, "my-notes.txt", "mine");
+        Write(install, "docs/thesis.txt", "mine too");
+        Write(install, "shell/mine.ps1", "my own script");
+        Write(install, ".baddel-update/keep.txt", "a folder with the name an earlier design used");
+        Write(install, ".baddel-write-check", "a file with the name an earlier design used");
+        Write(install, ".baddel-update-0123456789abcdef/owner", "not the token");
+        Write(install, ".baddel-update-0123456789abcdef/previous/journal.txt", "R 00 Baddel.exe");
+        Write(install, ".baddel-update-0123456789abcdef/previous/files/Baddel.exe", "somebody's file");
+    }
+
     [Fact]
-    public void PortableInstallIsSwappedCommittedAndRolledBack()
+    public void OnlyFilesProvenToBeBaddelsAreSwappedAndPutBack()
     {
         var root = Directory.CreateTempSubdirectory("baddel-swap-test").FullName;
         try
         {
-            var install = MakeInstall(root, "install", "old");
-            File.WriteAllText(Path.Combine(install, "my-notes.txt"), "mine");
-            var incoming = MakeInstall(root, "incoming", "new");
-            File.WriteAllText(Path.Combine(incoming, "NEW-FILE.txt"), "added");
+            var count = 0;
+            string Incoming() => MakeInstall(root, "incoming" + count++, "new", ("NEW-FILE.txt", "added"), ("extra/deep/new.txt", "deeper"));
+            var install = MakeInstall(root, "install", "old", ("OLD-ONLY.txt", "dropped by the new version"));
+            AddForeignFiles(install);
+            var before = Snapshot(install);
             var backup = Path.Combine(root, "backup");
 
-            Assert.True(DirectorySwap.Apply(install, incoming, backup));
-            Assert.Equal("program new", File.ReadAllText(Path.Combine(install, "Baddel.exe")));
-            Assert.Equal("script new", File.ReadAllText(Path.Combine(install, "shell", "baddel.ps1")));
-            Assert.Equal("added", File.ReadAllText(Path.Combine(install, "NEW-FILE.txt")));
-            // A file the update does not ship is left where it is.
-            Assert.Equal("mine", File.ReadAllText(Path.Combine(install, "my-notes.txt")));
-            Assert.Equal("program old", File.ReadAllText(Path.Combine(backup, "Baddel.exe")));
+            var incoming = Incoming();
+            var plan = DirectorySwap.Plan(install, incoming, out var conflict);
+            Assert.Null(conflict);
+            Assert.NotNull(plan);
+            Assert.Equal(new[] { "README.txt", "SHA256SUMS.txt", "shell/baddel.ps1", "Baddel.exe" }, plan!.Replace);
+            Assert.Equal(new[] { "NEW-FILE.txt", "extra/deep/new.txt" }, plan.Add);
+            Assert.Equal(new[] { "OLD-ONLY.txt" }, plan.Remove);
+            Assert.Equal(new[] { "extra", "extra/deep" }, plan.NewFolders);
+            // Deciding changes nothing.
+            Assert.Equal(before, Snapshot(install));
 
-            // The new version did not start: everything goes back.
+            Assert.True(DirectorySwap.Apply(install, incoming, backup, plan));
+            Assert.Equal("program new", Read(install, "Baddel.exe"));
+            Assert.Equal("script new", Read(install, "shell/baddel.ps1"));
+            Assert.Equal("added", Read(install, "NEW-FILE.txt"));
+            Assert.Equal("deeper", Read(install, "extra/deep/new.txt"));
+            Assert.False(File.Exists(Path.Combine(install, "OLD-ONLY.txt")));
+            Assert.Equal("program old", Read(backup, "files/Baddel.exe"));
+            Assert.Equal("dropped by the new version", Read(backup, "files/OLD-ONLY.txt"));
+            // Everything that is not Baddel's is exactly as it was.
+            var after = Snapshot(install);
+            foreach (var foreign in before.Keys.Where(key => key.StartsWith(".baddel", StringComparison.Ordinal) || key.StartsWith("docs", StringComparison.Ordinal) || key is "my-notes.txt" or "shell/mine.ps1"))
+            {
+                Assert.Equal(before[foreign], after[foreign]);
+            }
+
+            // The new version did not start: everything goes back, and what only it had is gone.
             Assert.True(DirectorySwap.Rollback(install, backup));
-            Assert.Equal("program old", File.ReadAllText(Path.Combine(install, "Baddel.exe")));
-            Assert.Equal("readme old", File.ReadAllText(Path.Combine(install, "README.txt")));
-            Assert.Equal("script old", File.ReadAllText(Path.Combine(install, "shell", "baddel.ps1")));
-            Assert.Equal("mine", File.ReadAllText(Path.Combine(install, "my-notes.txt")));
-            // What only the new version had is gone again.
-            Assert.False(File.Exists(Path.Combine(install, "NEW-FILE.txt")));
-            Assert.False(Directory.Exists(backup));
-            Assert.False(DirectorySwap.Rollback(install, backup));
+            Assert.Equal(before, Snapshot(install));
+            // Asked again, there is nothing left to do, and nothing is disturbed.
+            Assert.True(DirectorySwap.Rollback(install, backup));
+            Assert.Equal(before, Snapshot(install));
+            Directory.Delete(backup, recursive: true);
 
-            // Again, and this time it started: the old files are dropped.
-            incoming = MakeInstall(root, "incoming2", "new");
-            Assert.True(DirectorySwap.Apply(install, incoming, backup));
-            DirectorySwap.Commit(backup);
-            Assert.False(Directory.Exists(backup));
-            Assert.Equal("program new", File.ReadAllText(Path.Combine(install, "Baddel.exe")));
+            // Refusals: each leaves the folder exactly as it was.
+            void Refused(string expectedConflict, Action arrange, Action restore)
+            {
+                arrange();
+                var arranged = Snapshot(install);
+                Assert.Null(DirectorySwap.Plan(install, Incoming(), out var found));
+                Assert.Equal(expectedConflict, found);
+                Assert.Equal(arranged, Snapshot(install));
+                restore();
+                Assert.Equal(before, Snapshot(install));
+            }
+            // A file of the installed version that somebody edited.
+            Refused("README.txt", () => Write(install, "README.txt", "my own notes"), () => Write(install, "README.txt", "readme old"));
+            // Somebody's file where the new version would add one.
+            Refused("NEW-FILE.txt", () => Write(install, "NEW-FILE.txt", "mine"), () => File.Delete(Path.Combine(install, "NEW-FILE.txt")));
+            // A folder where the new version would put a file.
+            Refused("NEW-FILE.txt", () => Directory.CreateDirectory(Path.Combine(install, "NEW-FILE.txt")), () => Directory.Delete(Path.Combine(install, "NEW-FILE.txt")));
+            // A file where the new version would need a folder.
+            Refused("extra/deep/new.txt", () => Write(install, "extra", "mine"), () => File.Delete(Path.Combine(install, "extra")));
+            // No checksum list of the installed version: Baddel cannot tell its files from others.
+            var list = Read(install, DirectorySwap.ChecksumsName);
+            Refused(DirectorySwap.ChecksumsName, () => File.Delete(Path.Combine(install, DirectorySwap.ChecksumsName)), () => Write(install, DirectorySwap.ChecksumsName, list));
+            // A checksum list that belongs to something else.
+            Refused("README.txt", () => Write(install, DirectorySwap.ChecksumsName, new string('a', 64) + "  setup.exe\n"), () => Write(install, DirectorySwap.ChecksumsName, list));
+
+            // After a swap, somebody replaces a file the update had put in place. Putting
+            // the old version back leaves that file alone and says the job is not complete.
+            incoming = Incoming();
+            plan = DirectorySwap.Plan(install, incoming, out _);
+            Assert.True(DirectorySwap.Apply(install, incoming, backup, plan!));
+            Write(install, "README.txt", "somebody's file now");
+            Write(install, "NEW-FILE.txt", "also somebody's");
+            Assert.False(DirectorySwap.Rollback(install, backup));
+            Assert.Equal("somebody's file now", Read(install, "README.txt"));
+            Assert.Equal("also somebody's", Read(install, "NEW-FILE.txt"));
+            Assert.Equal("readme old", Read(backup, "files/README.txt"));
+            Assert.Equal("program old", Read(install, "Baddel.exe"));
+            Assert.Equal("script old", Read(install, "shell/baddel.ps1"));
+            Assert.Equal("my own script", Read(install, "shell/mine.ps1"));
         }
         finally
         {
@@ -228,42 +375,61 @@ public class UpdateInstallTests
     public void RunningProgramIsMovedAsideAndRemovedOnlyAfterItExits()
     {
         if (!OperatingSystem.IsWindows()) return;
-        var root = Directory.CreateTempSubdirectory("baddel-running-test").FullName;
+        var release = new FakeRelease();
         System.Diagnostics.Process? running = null;
         try
         {
-            var install = MakeInstall(root, "install", "old");
+            var install = MakeInstall(release.Root, "install", "old");
             var program = Path.Combine(install, "Baddel.exe");
             File.Copy(Environment.GetEnvironmentVariable("ComSpec") ?? @"C:\Windows\System32\cmd.exe", program, overwrite: true);
             var oldBytes = File.ReadAllBytes(program);
+            // The checksum list has to vouch for the program that is really there.
+            File.WriteAllText(Path.Combine(install, DirectorySwap.ChecksumsName),
+                string.Join('\n', new[] { "Baddel.exe", "README.txt", "shell/baddel.ps1" }.Select(f => UpdateFile.Sha256(Path.Combine(install, f.Replace('/', Path.DirectorySeparatorChar)))!.Value.Hex + "  " + f)) + "\n");
+            AddForeignFiles(install);
+            var before = Snapshot(install);
             running = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(program, "/c ping -n 60 127.0.0.1")
             {
                 UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true,
             })!;
             Thread.Sleep(500);
             Assert.False(running.HasExited);
-            var backup = Path.Combine(root, "backup");
+            var zip = release.WriteZip();
 
-            Assert.True(DirectorySwap.Apply(install, MakeInstall(root, "incoming", "new"), backup));
+            Assert.NotNull(PortableUpdate.Stage(zip, install, release.Updates, release.Package).Folder);
+            UpdateState.For(release.Package, UpdateStage.Installing, "0.3.0", UpdateChannel.Stable).Save(release.Updates);
+            File.Copy(zip, Path.Combine(release.Updates, release.Package.FileName));
+            Assert.True(PortableUpdate.Swap(install, release.Updates));
             Assert.Equal("program new", File.ReadAllText(program));
-            Assert.Equal(oldBytes, File.ReadAllBytes(Path.Combine(backup, "Baddel.exe")));
+            var work = PortableUpdate.OwnedWorkFolder(install, release.Updates)!;
+            Assert.Equal(oldBytes, File.ReadAllBytes(Path.Combine(work, PortableUpdate.PreviousName, DirectorySwap.KeptName, "Baddel.exe")));
             Assert.False(running.HasExited);
 
-            Assert.True(DirectorySwap.Rollback(install, backup));
-            Assert.Equal(oldBytes, File.ReadAllBytes(program));
+            // The new version did not start: put back while the old one is still running.
+            Assert.True(PortableUpdate.Undo(install, release.Updates));
+            Assert.Equal(before, Snapshot(install));
             Assert.False(running.HasExited);
 
-            Assert.True(DirectorySwap.Apply(install, MakeInstall(root, "incoming2", "new"), backup));
-            // Still running: the old file cannot be deleted yet, and that is not an error.
-            DirectorySwap.Commit(backup);
-            Assert.True(File.Exists(Path.Combine(backup, "Baddel.exe")));
+            // Again, and this time the new version starts while the old one has not quite gone.
+            Assert.NotNull(PortableUpdate.Stage(zip, install, release.Updates, release.Package).Folder);
+            Assert.True(PortableUpdate.Swap(install, release.Updates));
+            work = PortableUpdate.OwnedWorkFolder(install, release.Updates)!;
+            Assert.Equal(PortableStart.Finished, PortableUpdate.AtStart(install, release.Updates, FakeRelease.Version, UpdateChannel.Stable, UpdatePackageKind.WindowsPortable));
+            // Still running: its file cannot be deleted yet. That is not an error, and it is
+            // never mistaken for an update that was cut off.
+            Assert.True(File.Exists(Path.Combine(work, PortableUpdate.PreviousName, DirectorySwap.KeptName, "Baddel.exe")));
+            Assert.Equal(PortableStart.Nothing, PortableUpdate.AtStart(install, release.Updates, FakeRelease.Version, UpdateChannel.Stable, UpdatePackageKind.WindowsPortable));
             Assert.Equal("program new", File.ReadAllText(program));
 
             running.Kill(entireProcessTree: true);
             running.WaitForExit();
             Thread.Sleep(300);
-            DirectorySwap.Commit(backup);
-            Assert.False(Directory.Exists(backup));
+            Assert.Equal(PortableStart.Nothing, PortableUpdate.AtStart(install, release.Updates, FakeRelease.Version, UpdateChannel.Stable, UpdatePackageKind.WindowsPortable));
+            Assert.False(Directory.Exists(work));
+            Assert.Empty(release.UpdatesContent());
+            Assert.Equal("program new", File.ReadAllText(program));
+            Assert.Equal("mine", Read(install, "my-notes.txt"));
+            Assert.Equal("somebody's file", Read(install, ".baddel-update-0123456789abcdef/previous/files/Baddel.exe"));
         }
         finally
         {
@@ -276,7 +442,132 @@ public class UpdateInstallTests
             catch (InvalidOperationException)
             {
             }
-            Directory.Delete(root, recursive: true);
+            release.Delete();
+        }
+    }
+
+    [Fact]
+    public void PortableCopyInASharedFolderLeavesEveryForeignFileAndFolderIntact()
+    {
+        var release = new FakeRelease();
+        try
+        {
+            var install = MakeInstall(release.Root, "install", "old");
+            AddForeignFiles(install);
+            var before = Snapshot(install);
+            var zip = release.WriteZip();
+            var package = release.Package;
+            var state = UpdateState.For(package, UpdateStage.Installing, "0.3.0", UpdateChannel.Stable);
+            PortableStart AtStart(string running) =>
+                PortableUpdate.AtStart(install, release.Updates, running, UpdateChannel.Stable, UpdatePackageKind.WindowsPortable);
+            string[] WorkFolders() => Directory.GetDirectories(install, PortableUpdate.WorkFolderPrefix + "*").Select(d => Path.GetFileName(d)!).OrderBy(n => n).ToArray();
+            SortedDictionary<string, string> Foreign() =>
+                new(Snapshot(install).Where(e => before.ContainsKey(e.Key) && !(e.Key is "Baddel.exe" or "README.txt" or "SHA256SUMS.txt" or "shell/baddel.ps1")).ToDictionary(e => e.Key, e => e.Value), StringComparer.Ordinal);
+            var foreignBefore = Foreign();
+
+            // The write probe creates and removes only a file of its own.
+            Assert.True(PortableUpdate.CanWrite(install));
+            Assert.Equal(before, Snapshot(install));
+            Assert.False(PortableUpdate.CanWrite(Path.Combine(install, "no-such-folder")));
+
+            // A start with nothing going on does not touch folders that merely look like Baddel's.
+            Assert.Equal(PortableStart.Nothing, AtStart("0.3.0"));
+            Assert.Equal(before, Snapshot(install));
+            Assert.Null(PortableUpdate.OwnedWorkFolder(install, release.Updates));
+
+            // Not even when a record names one of them: the token inside does not match.
+            Directory.CreateDirectory(release.Updates);
+            foreach (var forged in new[]
+            {
+                "{\"folder\":\".baddel-update-0123456789abcdef\",\"token\":\"" + new string('a', 64) + "\"}",
+                "{\"folder\":\".baddel-update\",\"token\":\"" + new string('a', 64) + "\"}",
+                "{\"folder\":\"docs\",\"token\":\"mine too\"}",
+                "{\"folder\":\"..\",\"token\":\"" + new string('a', 64) + "\"}",
+                "{\"folder\":\".baddel-update-0123456789abcdef\",\"token\":\"not the token\"}",
+                "not json",
+            })
+            {
+                File.WriteAllText(Path.Combine(release.Updates, UpdateState.WorkRecordName), forged);
+                Assert.Null(PortableUpdate.OwnedWorkFolder(install, release.Updates));
+                Assert.Equal(PortableStart.Nothing, AtStart("0.3.0"));
+                Assert.False(PortableUpdate.Undo(install, release.Updates));
+                Assert.False(PortableUpdate.Swap(install, release.Updates));
+                Assert.Equal(before, Snapshot(install));
+            }
+            File.Delete(Path.Combine(release.Updates, UpdateState.WorkRecordName));
+
+            // Staging makes a new folder of its own next to them.
+            var staged = PortableUpdate.Stage(zip, install, release.Updates, package);
+            Assert.NotNull(staged.Folder);
+            var work = PortableUpdate.OwnedWorkFolder(install, release.Updates);
+            Assert.NotNull(work);
+            Assert.Equal(2, WorkFolders().Length);
+            Assert.NotEqual(".baddel-update-0123456789abcdef", Path.GetFileName(work));
+            Assert.Equal(foreignBefore, Foreign());
+
+            // Staging again before anything was swapped replaces only that own folder.
+            Assert.NotNull(PortableUpdate.Stage(zip, install, release.Updates, package).Folder);
+            Assert.False(Directory.Exists(work));
+            Assert.Equal(2, WorkFolders().Length);
+
+            // The swap is made and then cut off. Another update must not start over the
+            // old files that are set aside.
+            state.Save(release.Updates);
+            File.Copy(zip, Path.Combine(release.Updates, package.FileName));
+            Assert.True(PortableUpdate.Swap(install, release.Updates));
+            work = PortableUpdate.OwnedWorkFolder(install, release.Updates)!;
+            var refused = PortableUpdate.Stage(zip, install, release.Updates, package);
+            Assert.Null(refused.Folder);
+            Assert.Equal("unfinishedUpdate", refused.Refusal);
+            Assert.False(PortableUpdate.Swap(install, release.Updates));
+            Assert.Equal("program old", Read(work, "previous/files/Baddel.exe"));
+            Assert.Equal(foreignBefore, Foreign());
+
+            // The next start of the old version puts everything back.
+            Assert.Equal(PortableStart.RolledBack, AtStart("0.3.0"));
+            Assert.Equal(before, Snapshot(install));
+
+            // This time it goes through, and the new version cleans up after itself only.
+            Assert.NotNull(PortableUpdate.Stage(zip, install, release.Updates, package).Folder);
+            state.Save(release.Updates);
+            Assert.True(PortableUpdate.Swap(install, release.Updates));
+            Assert.Equal(PortableStart.Finished, AtStart(FakeRelease.Version));
+            Assert.Equal("program new", Read(install, "Baddel.exe"));
+            Assert.Equal(foreignBefore, Foreign());
+            Assert.Equal(new[] { ".baddel-update-0123456789abcdef" }, WorkFolders());
+            Assert.Empty(release.UpdatesContent());
+            Assert.Equal(before.Keys, Snapshot(install).Keys);
+        }
+        finally
+        {
+            release.Delete();
+        }
+    }
+
+    [Fact]
+    public void AFileInTheWayStopsTheUpdateBeforeAnythingChanges()
+    {
+        var release = new FakeRelease();
+        try
+        {
+            var install = MakeInstall(release.Root, "install", "old");
+            AddForeignFiles(install);
+            Write(install, "README.txt", "the user's own readme, under Baddel's name");
+            var before = Snapshot(install);
+            var zip = release.WriteZip();
+
+            var staged = PortableUpdate.Stage(zip, install, release.Updates, release.Package);
+            Assert.Null(staged.Folder);
+            Assert.Equal("foreignFile", staged.Refusal);
+            Assert.Equal("README.txt", staged.Conflict);
+            Assert.Equal(before, Snapshot(install));
+            Assert.Empty(release.UpdatesContent());
+            Assert.False(PortableUpdate.Swap(install, release.Updates));
+            Assert.Equal(before, Snapshot(install));
+        }
+        finally
+        {
+            release.Delete();
         }
     }
 
@@ -415,6 +706,19 @@ public class UpdateInstallTests
 
         public byte[][] Keys => new[] { Key.ExportSubjectPublicKeyInfo() };
 
+        /// <summary>The package as the release describes it.</summary>
+        public InstallablePackage Package => new(
+            UpdatePackageKind.WindowsPortable, Version, UpdatePackageKind.WindowsPortable.FileName(Version), ZipUrl, Zip.Length,
+            Convert.ToHexString(SHA256.HashData(Zip)).ToLowerInvariant(), UpdateCheck.OfficialReleasePrefix + $"tag/v{Version}");
+
+        /// <summary>The package as a file outside the updates folder.</summary>
+        public string WriteZip()
+        {
+            var path = Path.Combine(Root, "downloaded-" + Package.FileName);
+            File.WriteAllBytes(path, Zip);
+            return path;
+        }
+
         public UpdateFlow Flow(IReadOnlyList<byte[]>? keys = null, string current = "0.3.0") => new(Transport, keys ?? Keys, current, Updates);
 
         public async Task<InstallablePackage> Offered(UpdateFlow flow, UpdateChannel channel = UpdateChannel.Stable)
@@ -454,18 +758,17 @@ public class UpdateInstallTests
             var install = MakeInstall(release.Root, "install", "old");
             var settings = Path.Combine(release.Root, "settings.json");
             File.WriteAllText(settings, "{\"Shortcut\":\"Ctrl+Shift+Space\"}");
-            var work = Path.Combine(install, PortableUpdate.WorkFolderName);
 
-            var staged = PortableUpdate.Stage(prepared.File!, work, package);
-            Assert.NotNull(staged);
-            new UpdateState(package.Version, package.FileName, UpdateStage.Installing, "0.3.0").Save(release.Updates);
-            Assert.True(PortableUpdate.Swap(install, work));
+            Assert.NotNull(PortableUpdate.Stage(prepared.File!, install, release.Updates, package).Folder);
+            UpdateState.For(package, UpdateStage.Installing, "0.3.0", UpdateChannel.Stable).Save(release.Updates);
+            Assert.True(PortableUpdate.Swap(install, release.Updates));
+            var work = PortableUpdate.OwnedWorkFolder(install, release.Updates)!;
             Assert.Equal("program new", File.ReadAllText(Path.Combine(install, "Baddel.exe")));
             Assert.Equal("script new", File.ReadAllText(Path.Combine(install, "shell", "baddel.ps1")));
-            Assert.Equal("program old", File.ReadAllText(Path.Combine(work, PortableUpdate.PreviousName, "Baddel.exe")));
+            Assert.Equal("program old", Read(work, "previous/files/Baddel.exe"));
 
             // The new version starts and finds the record.
-            Assert.Equal(PortableStart.Finished, PortableUpdate.AtStart(install, release.Updates, FakeRelease.Version, (_, _) => true));
+            Assert.Equal(PortableStart.Finished, PortableUpdate.AtStart(install, release.Updates, FakeRelease.Version, UpdateChannel.Stable, UpdatePackageKind.WindowsPortable));
             Assert.False(Directory.Exists(work));
             Assert.Empty(release.UpdatesContent());
             Assert.Equal("{\"Shortcut\":\"Ctrl+Shift+Space\"}", File.ReadAllText(settings));
@@ -647,7 +950,10 @@ public class UpdateInstallTests
         {
             var flow = release.Flow();
             var package = await release.Offered(flow);
-            bool Intact(string path, UpdateState state) => UpdateFile.Matches(path, package);
+            var install = MakeInstall(release.Root, "install", "old");
+            var before = Snapshot(install);
+            PortableStart AtStart(string running = "0.3.0", UpdateChannel channel = UpdateChannel.Stable) =>
+                PortableUpdate.AtStart(install, release.Updates, running, channel, UpdatePackageKind.WindowsPortable);
 
             // The connection drops half-way.
             release.Transport.CutOff = (release.ZipUrl, release.Zip.Length / 2);
@@ -666,50 +972,53 @@ public class UpdateInstallTests
             // The app is killed during a download: only a partial file remains, and the next start removes it.
             Directory.CreateDirectory(release.Updates);
             File.WriteAllBytes(Path.Combine(release.Updates, package.FileName + UpdateState.PartialSuffix), release.Zip[..100]);
-            var install = MakeInstall(release.Root, "install", "old");
-            Assert.Equal(PortableStart.Nothing, PortableUpdate.AtStart(install, release.Updates, "0.3.0", Intact));
+            Assert.Equal(PortableStart.Nothing, AtStart());
             Assert.Empty(release.UpdatesContent());
 
             // Downloaded and verified, then the app quits before installing: offered again at the next start.
             var prepared = await Prepare(flow, package);
             Assert.Null(prepared.Failure);
-            Assert.Equal(PortableStart.ReadyToInstall, PortableUpdate.AtStart(install, release.Updates, "0.3.0", Intact));
+            Assert.Equal(package, UpdateState.Load(release.Updates)!.Package(UpdatePackageKind.WindowsPortable));
+            Assert.Equal(PortableStart.ReadyToInstall, AtStart());
             // Asking again confirms the manifest again and uses the file that is already there.
             release.Transport.Requested.Clear();
             Assert.Null((await Prepare(flow, package)).Failure);
             Assert.Equal(new[] { release.ManifestUrl, release.SignatureUrl }, release.Transport.Requested);
 
-            // The verified package is changed on disk while it waits: discarded.
-            File.AppendAllText(prepared.File!, "x");
-            Assert.Equal(PortableStart.Nothing, PortableUpdate.AtStart(install, release.Updates, "0.3.0", Intact));
+            // The channel is switched while it waits: not offered on the other channel.
+            Assert.Equal(PortableStart.Nothing, AtStart(channel: UpdateChannel.Preview));
             Assert.Empty(release.UpdatesContent());
 
-            // The swap is cut off after the old files were moved aside: the old version is put back.
+            // The verified package is changed on disk while it waits: discarded.
             prepared = await Prepare(flow, package);
-            var work = Path.Combine(install, PortableUpdate.WorkFolderName);
-            Assert.NotNull(PortableUpdate.Stage(prepared.File!, work, package));
-            new UpdateState(package.Version, package.FileName, UpdateStage.Installing, "0.3.0").Save(release.Updates);
-            var previous = Path.Combine(work, PortableUpdate.PreviousName);
-            Directory.CreateDirectory(previous);
-            File.Move(Path.Combine(install, "README.txt"), Path.Combine(previous, "README.txt"));
-            Directory.Move(Path.Combine(install, "shell"), Path.Combine(previous, "shell"));
-            File.WriteAllText(Path.Combine(install, "README.txt"), "readme new");
-            Assert.Equal(PortableStart.RolledBack, PortableUpdate.AtStart(install, release.Updates, "0.3.0", Intact));
-            Assert.Equal("readme old", File.ReadAllText(Path.Combine(install, "README.txt")));
-            Assert.Equal("script old", File.ReadAllText(Path.Combine(install, "shell", "baddel.ps1")));
-            Assert.Equal("program old", File.ReadAllText(Path.Combine(install, "Baddel.exe")));
-            Assert.False(Directory.Exists(work));
+            File.AppendAllText(prepared.File!, "x");
+            Assert.Equal(PortableStart.Nothing, AtStart());
+            Assert.Empty(release.UpdatesContent());
+
+            // The swap is cut off before the program itself was exchanged: the old version
+            // is the one that starts next, and it puts its files back.
+            prepared = await Prepare(flow, package);
+            var staged = PortableUpdate.Stage(prepared.File!, install, release.Updates, package).Folder;
+            Assert.NotNull(staged);
+            UpdateState.For(package, UpdateStage.Installing, "0.3.0", UpdateChannel.Stable).Save(release.Updates);
+            Assert.True(PortableUpdate.Swap(install, release.Updates));
+            var work = PortableUpdate.OwnedWorkFolder(install, release.Updates)!;
+            File.Move(Path.Combine(install, "Baddel.exe"), Path.Combine(staged!, "Baddel.exe"));
+            File.Move(Path.Combine(work, PortableUpdate.PreviousName, DirectorySwap.KeptName, "Baddel.exe"), Path.Combine(install, "Baddel.exe"));
+            Assert.Equal("readme new", File.ReadAllText(Path.Combine(install, "README.txt")));
+            Assert.Equal(PortableStart.RolledBack, AtStart());
+            Assert.Equal(before, Snapshot(install));
             // The verified package survives a rollback, so installing can be tried again.
-            Assert.Equal(PortableStart.ReadyToInstall, PortableUpdate.AtStart(install, release.Updates, "0.3.0", Intact));
+            Assert.Equal(PortableStart.ReadyToInstall, AtStart());
+            Assert.Equal(UpdateStage.Verified, UpdateState.Load(release.Updates)!.Stage);
 
             // The new version does not start: the caller rolls back, and the old version is whole again.
-            Assert.NotNull(PortableUpdate.Stage(prepared.File!, work, package));
-            Assert.True(PortableUpdate.Swap(install, work));
+            Assert.NotNull(PortableUpdate.Stage(prepared.File!, install, release.Updates, package).Folder);
+            Assert.True(PortableUpdate.Swap(install, release.Updates));
             Assert.Equal("program new", File.ReadAllText(Path.Combine(install, "Baddel.exe")));
-            Assert.True(PortableUpdate.Undo(install, work));
-            Assert.Equal("program old", File.ReadAllText(Path.Combine(install, "Baddel.exe")));
-            Assert.Equal("readme old", File.ReadAllText(Path.Combine(install, "README.txt")));
-            Assert.False(Directory.Exists(work));
+            Assert.True(PortableUpdate.Undo(install, release.Updates));
+            Assert.Equal(before, Snapshot(install));
+            Assert.Null(PortableUpdate.OwnedWorkFolder(install, release.Updates));
         }
         finally
         {
@@ -723,20 +1032,24 @@ public class UpdateInstallTests
         var release = new FakeRelease();
         try
         {
-            var name = UpdatePackageKind.WindowsPortable.FileName(FakeRelease.Version);
-            var zip = Path.Combine(release.Root, name);
-            File.WriteAllBytes(zip, release.Zip);
-            var package = new InstallablePackage(UpdatePackageKind.WindowsPortable, FakeRelease.Version, name, release.ZipUrl, release.Zip.Length,
-                Convert.ToHexString(SHA256.HashData(release.Zip)).ToLowerInvariant(), "page");
-            Assert.NotNull(PortableUpdate.Stage(zip, Path.Combine(release.Root, "work1"), package));
+            var install = MakeInstall(release.Root, "install", "old");
+            var before = Snapshot(install);
+            var zip = release.WriteZip();
+            var package = release.Package;
+            Assert.NotNull(PortableUpdate.Stage(zip, install, release.Updates, package).Folder);
             // Changed after verification, before staging.
             File.AppendAllText(zip, "x");
-            Assert.Null(PortableUpdate.Stage(zip, Path.Combine(release.Root, "work2"), package));
-            Assert.False(Directory.Exists(Path.Combine(release.Root, "work2")));
+            Assert.Equal("packageMismatch", PortableUpdate.Stage(zip, install, release.Updates, package).Refusal);
             // Right bytes, but the folder inside is another version's.
             File.WriteAllBytes(zip, release.Zip);
-            Assert.Null(PortableUpdate.Stage(zip, Path.Combine(release.Root, "work3"), package with { Version = "9.9.7" }));
-            Assert.False(Directory.Exists(Path.Combine(release.Root, "work3")));
+            Assert.Equal("badPackage", PortableUpdate.Stage(zip, install, release.Updates, package with { Version = "9.9.7" }).Refusal);
+            Assert.Null(PortableUpdate.OwnedWorkFolder(install, release.Updates));
+            Assert.Equal(before, Snapshot(install));
+            Assert.Empty(release.UpdatesContent());
+            // Unpacking never writes into a folder that already exists.
+            Directory.CreateDirectory(Path.Combine(release.Root, "taken"));
+            Assert.Null(PortableUpdate.Unpack(zip, Path.Combine(release.Root, "taken"), package));
+            Assert.NotNull(PortableUpdate.Unpack(zip, Path.Combine(release.Root, "free"), package));
         }
         finally
         {

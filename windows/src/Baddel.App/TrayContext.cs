@@ -260,7 +260,7 @@ internal sealed class TrayContext : ApplicationContext
     {
         if (WindowsUpdater.InstallFolder is not { } folder) return;
         var waiting = UpdateState.Load(WindowsUpdater.Directory)?.Version;
-        switch (PortableUpdate.AtStart(folder, WindowsUpdater.Directory, Program.Version, (path, _) => System.IO.File.Exists(path)))
+        switch (PortableUpdate.AtStart(folder, WindowsUpdater.Directory, Program.Version, settings.Channel, UpdatePackageKind.WindowsPortable))
         {
             case PortableStart.Finished:
                 icon.ShowBalloonTip(6000, "Baddel", $"Baddel was updated to {Program.Version}.", ToolTipIcon.Info);
@@ -362,7 +362,7 @@ internal sealed class TrayContext : ApplicationContext
             "Baddel", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
         if (install != DialogResult.Yes) return;
 
-        var error = await System.Threading.Tasks.Task.Run(() => WindowsUpdater.Install(prepared.File!, package));
+        var error = await System.Threading.Tasks.Task.Run(() => WindowsUpdater.Install(prepared.File!, package, channel));
         if (error is null)
         {
             // The new version is starting and waits for this one to leave.
@@ -450,8 +450,15 @@ internal sealed class TrayContext : ApplicationContext
         settingsForm.Applied += updated =>
         {
             updated.LastAutomaticUpdateCheckUtc = settings.LastAutomaticUpdateCheckUtc;
+            var channelChanged = updated.Channel != settings.Channel;
             settings = updated;
             settings.Save();
+            if (channelChanged && !updateBusy)
+            {
+                // A package downloaded for one channel is not offered on another.
+                UpdateState.Resolve(WindowsUpdater.Directory, Program.Version, settings.Channel, UpdatePackageKind.WindowsPortable, (_, _) => true);
+                updateItem.Text = "Check for updates…";
+            }
             CheckAutomaticallyIfDue();
             detector = new DoublePressDetector(settings.ClampedDoublePressMs);
             timer.Stop();

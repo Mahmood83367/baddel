@@ -68,6 +68,16 @@ public static class LinuxUpdater
         var kind = Kind(Environment.ProcessPath, home, File.Exists("/var/lib/dpkg/info/baddel.list"));
         var packageKind = kind == LinuxInstallKind.Deb ? UpdatePackageKind.LinuxDeb : UpdatePackageKind.LinuxArchive;
 
+        if (kind == LinuxInstallKind.UserInstall && !EnsurePrivate(Directory))
+        {
+            Console.Error.WriteLine($"{Directory} is not a private folder of yours, so Baddel does not keep an update there. Nothing was changed.");
+            return 1;
+        }
+        // An update that was cut off earlier is dealt with before anything new starts.
+        var (recovery, recovered) = Recover(home, Directory);
+        if (recovered is not null) Console.WriteLine(recovered);
+        if (recovery == Recovery.Failed) return 1;
+
         using var transport = new HttpUpdateTransport(version);
         var flow = new UpdateFlow(transport, UpdateManifest.TrustedKeys, version, Directory);
         var offer = flow.OfferAsync(channel, packageKind).GetAwaiter().GetResult();
@@ -136,33 +146,212 @@ public static class LinuxUpdater
             Console.Write($"Install it now into {UserInstallFolder(home)}? A running Baddel is stopped. [y/N] ");
             if (Console.ReadLine()?.Trim().ToLowerInvariant() is not ("y" or "yes")) return 0;
         }
-        var staged = PortableUpdate.Stage(prepared.File!, Path.Combine(Directory, "work"), package);
+        var stagedParent = Path.Combine(Directory, StagedName);
+        PortableUpdate.DeleteFolder(stagedParent);
+        var staged = PortableUpdate.Unpack(prepared.File!, stagedParent, package);
         if (staged is null)
         {
+            PortableUpdate.DeleteFolder(stagedParent);
             UpdateState.Clear(Directory);
             Console.Error.WriteLine("The package did not pass its checks after unpacking, so it was deleted. Nothing was installed.");
             return 1;
         }
-        new UpdateState(package.Version, package.FileName, UpdateStage.Installing, version).Save(Directory);
-        var error = ApplyUserInstall(staged, home, package.Version, Path.Combine(Directory, "previous"));
-        UpdateState.Clear(Directory);
+        // Written before anything is changed, so a later start knows what was going on.
+        UpdateState.For(package, UpdateStage.Installing, version, channel).Save(Directory);
+        var error = ApplyUserInstall(staged, home, package.Version, Directory);
         if (error is not null)
         {
             Console.Error.WriteLine(error);
             return 1;
         }
+        UpdateState.Clear(Directory);
+        PortableUpdate.DeleteFolder(stagedParent);
         Console.WriteLine($"Baddel {package.Version} is installed. Your settings and Start at login are unchanged.");
         Console.WriteLine("If Baddel was running it was stopped; start it again with: baddel");
         return 0;
     }
 
+    public const string PreviousName = "previous";
+    public const string PartialName = "previous.partial";
+    public const string StagedName = "staged";
+    private const string InstallMarker = ".baddel-user-install";
+
+    public enum Recovery
+    {
+        Nothing,
+        /// <summary>The interrupted update had in fact completed; its leftovers were removed.</summary>
+        Finished,
+        /// <summary>The previous version was put back.</summary>
+        RolledBack,
+        /// <summary>Somebody installed another version since; it and nothing else was kept.</summary>
+        LeftAsIs,
+        /// <summary>Could not be completed now; the copy of the previous version is kept for the next try.</summary>
+        Failed,
+    }
+
+    private static bool IsRealFolder(string path) => System.IO.Directory.Exists(path) && new DirectoryInfo(path).LinkTarget is null;
+
+    /// <summary>An installation as <c>install.sh</c> makes it: a real folder with its marker file.</summary>
+    public static bool IsUserInstall(string target)
+    {
+        var marker = Path.Combine(target, InstallMarker);
+        return IsRealFolder(target) && File.Exists(marker) && new FileInfo(marker).LinkTarget is null;
+    }
+
+    /// <summary>
+    /// The updater's folder must be a real folder that only the current user can
+    /// enter, the same rule as for the trigger socket's folder. It is created that
+    /// way if it does not exist.
+    /// </summary>
+    private static bool EnsurePrivate(string directory)
+    {
+        try
+        {
+            if (!System.IO.Directory.Exists(directory) && !File.Exists(directory))
+            {
+                var parent = Path.GetDirectoryName(Path.GetFullPath(directory));
+                if (parent is not null) System.IO.Directory.CreateDirectory(parent);
+                System.IO.Directory.CreateDirectory(directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            }
+            return TriggerChannel.IsPrivateDirectory(directory);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    private static string? ReportedVersion(string target, string home)
+    {
+        var program = Path.Combine(target, "baddel");
+        if (!File.Exists(program) || new FileInfo(program).LinkTarget is not null) return null;
+        if (RunTool(program, new[] { "--version" }, home, out var output) != 0) return null;
+        return output.Split('\n')[0].Split(' ').ElementAtOrDefault(1);
+    }
+
+    /// <summary>Whether every file of the unpacked package, except its installer and checksum list, is installed unchanged.</summary>
+    private static bool HoldsPackage(string target, string stagedFolder, string relative = "")
+    {
+        var from = relative.Length == 0 ? stagedFolder : Path.Combine(stagedFolder, relative);
+        foreach (var file in System.IO.Directory.GetFiles(from))
+        {
+            var name = Path.GetFileName(file);
+            if (relative.Length == 0 && name is "install.sh" or "SHA256SUMS.txt") continue;
+            var installed = Path.Combine(target, relative, name);
+            if (!File.Exists(installed) || UpdateFile.Sha256(installed)?.Hex != UpdateFile.Sha256(file)?.Hex) return false;
+        }
+        foreach (var folder in System.IO.Directory.GetDirectories(from))
+        {
+            if (!HoldsPackage(target, stagedFolder, Path.Combine(relative, Path.GetFileName(folder)))) return false;
+        }
+        return true;
+    }
+
+    private static string? OnlyFolderIn(string parent)
+    {
+        if (!IsRealFolder(parent)) return null;
+        var folders = System.IO.Directory.GetDirectories(parent);
+        return folders.Length == 1 ? folders[0] : null;
+    }
+
+    /// <summary>
+    /// Deals with a per-user update that was cut off: by a crash, a closed
+    /// terminal, or power loss. Called at every start of <c>baddel --update</c>
+    /// and of Baddel itself, and by <see cref="ApplyUserInstall"/> when its own
+    /// installation fails. It can be interrupted and called again any number of
+    /// times: the copy of the previous version is removed only as the very last
+    /// step, after the installation is whole again.
+    ///
+    /// - A copy that was never completed is removed; the installation had not been touched.
+    /// - If the new version is completely installed after all, the leftovers are removed.
+    /// - If another version than the old or the new one is installed and runs,
+    ///   somebody installed it since; it is left exactly as it is.
+    /// - Otherwise the previous version is put back from the copy.
+    /// </summary>
+    public static (Recovery Result, string? Message) Recover(string home, string directory)
+    {
+        var previous = Path.Combine(directory, PreviousName);
+        var partial = Path.Combine(directory, PartialName);
+        try
+        {
+            if (!System.IO.Directory.Exists(directory)) return (Recovery.Nothing, null);
+            if (!TriggerChannel.IsPrivateDirectory(directory))
+            {
+                return System.IO.Directory.Exists(previous) || File.Exists(previous)
+                    ? (Recovery.Failed, $"{directory} is not a private folder of yours, so Baddel does not use what is in it.")
+                    : (Recovery.Nothing, null);
+            }
+            if (IsRealFolder(partial)) System.IO.Directory.Delete(partial, recursive: true);
+            if (!System.IO.Directory.Exists(previous) && !File.Exists(previous)) return (Recovery.Nothing, null);
+            if (!IsUserInstall(previous))
+            {
+                return (Recovery.Failed, $"{previous} is not a copy Baddel made of its installation. It was left alone.");
+            }
+            var target = UserInstallFolder(home);
+            if (File.Exists(target) || (System.IO.Directory.Exists(target) && !IsRealFolder(target)))
+            {
+                return (Recovery.Failed, $"{target} is not a folder. The copy of the previous version is kept in {previous}.");
+            }
+
+            var state = UpdateState.Load(directory);
+            var reported = IsUserInstall(target) ? ReportedVersion(target, home) : null;
+            var stagedFolder = OnlyFolderIn(Path.Combine(directory, StagedName));
+            void Forget()
+            {
+                System.IO.Directory.Delete(previous, recursive: true);
+                PortableUpdate.DeleteFolder(Path.Combine(directory, StagedName));
+                UpdateState.Clear(directory);
+            }
+
+            if (state is not null && reported == state.Version && stagedFolder is not null && HoldsPackage(target, stagedFolder))
+            {
+                Forget();
+                return (Recovery.Finished, $"An update to Baddel {state.Version} had been interrupted, but it is completely installed. Its leftovers were removed.");
+            }
+            if (reported is not null && SemanticVersion.Parse(reported) is not null && state is not null
+                && reported != state.Version && reported != state.From)
+            {
+                Forget();
+                return (Recovery.LeftAsIs, $"An update had been interrupted, but Baddel {reported} has been installed since. It was left as it is.");
+            }
+
+            System.IO.Directory.CreateDirectory(target);
+            MirrorTree(previous, target);
+            if (!IsUserInstall(target)) return (Recovery.Failed, $"The previous version could not be put back. A copy of it is kept in {previous}.");
+            Forget();
+            return (Recovery.RolledBack, "An update had been interrupted. The previous version was put back; your settings were not touched.");
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return (Recovery.Failed, $"An interrupted update could not be undone now. A copy of the previous version is kept in {previous}.");
+        }
+    }
+
+    /// <summary>For the ordinary start of Baddel: does nothing unless an update was cut off.</summary>
+    public static void RecoverAtStart()
+    {
+        try
+        {
+            if (!System.IO.Directory.Exists(Path.Combine(Directory, PreviousName)) && !System.IO.Directory.Exists(Path.Combine(Directory, PartialName))) return;
+            var (_, message) = Recover(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), Directory);
+            if (message is not null) Console.Error.WriteLine(message);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+
     /// <summary>
     /// Runs the new version's <c>install.sh</c> for the per-user installation under
-    /// <paramref name="home"/>, after copying the installed files aside. If the
-    /// installer fails, or the installed program does not report the expected
-    /// version, the copy is put back. Returns <c>null</c> on success.
+    /// <paramref name="home"/>. Before that, the installed files are copied into
+    /// the updater's private folder; the copy becomes valid in one step (a
+    /// rename), so a half-made copy is never taken for a whole one. An existing
+    /// copy means an earlier update was cut off: it is never overwritten, and this
+    /// method refuses until <see cref="Recover"/> has dealt with it. If the
+    /// installer fails, or what is installed afterwards is not the new version,
+    /// the copy is put back. Returns <c>null</c> on success.
     /// </summary>
-    public static string? ApplyUserInstall(string stagedFolder, string home, string version, string backupFolder)
+    public static string? ApplyUserInstall(string stagedFolder, string home, string version, string directory)
     {
         var target = UserInstallFolder(home);
         var installer = Path.Combine(stagedFolder, "install.sh");
@@ -170,14 +359,23 @@ public static class LinuxUpdater
         {
             return "The package is not a Baddel archive with an installer. Nothing was changed.";
         }
-        if (!File.Exists(Path.Combine(target, ".baddel-user-install")) || new DirectoryInfo(target).LinkTarget is not null)
+        if (!IsUserInstall(target)) return $"{target} is not an installation made by install.sh. Nothing was changed.";
+        if (!EnsurePrivate(directory)) return $"{directory} is not a private folder of yours. Nothing was changed.";
+        var previous = Path.Combine(directory, PreviousName);
+        var partial = Path.Combine(directory, PartialName);
+        if (System.IO.Directory.Exists(previous) || File.Exists(previous))
         {
-            return $"{target} is not an installation made by install.sh. Nothing was changed.";
+            return "An earlier update was interrupted and has not been undone yet. Nothing was changed; run baddel --update again.";
         }
         try
         {
-            PortableUpdate.DeleteFolder(backupFolder);
-            CopyTree(target, backupFolder);
+            if (File.Exists(partial) || (System.IO.Directory.Exists(partial) && !IsRealFolder(partial)))
+            {
+                return $"{partial} is in the way and is not Baddel's. Nothing was changed.";
+            }
+            if (System.IO.Directory.Exists(partial)) System.IO.Directory.Delete(partial, recursive: true);
+            CopyTree(target, partial);
+            System.IO.Directory.Move(partial, previous);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -185,29 +383,15 @@ public static class LinuxUpdater
         }
 
         var installed = RunTool("/bin/sh", new[] { installer }, home, out _) == 0;
-        var reported = string.Empty;
-        if (installed) RunTool(Path.Combine(target, "baddel"), new[] { "--version" }, home, out reported);
-        if (installed && reported.Split('\n')[0].Split(' ').ElementAtOrDefault(1) == version)
+        if (installed && IsUserInstall(target) && ReportedVersion(target, home) == version && HoldsPackage(target, stagedFolder))
         {
-            PortableUpdate.DeleteFolder(backupFolder);
+            PortableUpdate.DeleteFolder(previous);
             return null;
         }
-        try
-        {
-            // Put the copy back, file by file over what the installer left.
-            foreach (var entry in System.IO.Directory.EnumerateFileSystemEntries(target).ToList())
-            {
-                if (System.IO.Directory.Exists(entry)) System.IO.Directory.Delete(entry, recursive: true);
-                else File.Delete(entry);
-            }
-            CopyTree(backupFolder, target);
-            PortableUpdate.DeleteFolder(backupFolder);
-            return "The new version did not install or did not start, so the previous version was put back.";
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            return $"The new version did not install, and the previous version could not be put back. A copy of it is in {backupFolder}.";
-        }
+        var (result, _) = Recover(home, directory);
+        return result == Recovery.RolledBack
+            ? "The new version did not install or did not start, so the previous version was put back."
+            : $"The new version did not install, and the previous version could not be put back yet. A copy of it is kept in {previous}; run baddel --update again.";
     }
 
     private static void CopyTree(string from, string to)
@@ -223,6 +407,44 @@ public static class LinuxUpdater
         {
             if (new DirectoryInfo(folder).LinkTarget is not null) continue;
             CopyTree(folder, Path.Combine(to, Path.GetFileName(folder)));
+        }
+    }
+
+    /// <summary>
+    /// Makes <paramref name="to"/> hold exactly what <paramref name="from"/> holds.
+    /// Each file arrives under a temporary name and is renamed into place, so a
+    /// file is never half-written and a program that is running can be replaced.
+    /// What <paramref name="from"/> does not have is removed afterwards.
+    /// </summary>
+    private static void MirrorTree(string from, string to)
+    {
+        System.IO.Directory.CreateDirectory(to);
+        var wanted = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var file in System.IO.Directory.GetFiles(from))
+        {
+            if (new FileInfo(file).LinkTarget is not null) continue;
+            var name = Path.GetFileName(file);
+            wanted.Add(name);
+            var destination = Path.Combine(to, name);
+            if (System.IO.Directory.Exists(destination) && new DirectoryInfo(destination).LinkTarget is null) System.IO.Directory.Delete(destination, recursive: true);
+            var temporary = destination + ".baddel-restore";
+            File.Copy(file, temporary, overwrite: true);
+            File.Move(temporary, destination, overwrite: true);
+        }
+        foreach (var folder in System.IO.Directory.GetDirectories(from))
+        {
+            if (new DirectoryInfo(folder).LinkTarget is not null) continue;
+            var name = Path.GetFileName(folder);
+            wanted.Add(name);
+            var destination = Path.Combine(to, name);
+            if (File.Exists(destination) || new DirectoryInfo(destination).LinkTarget is not null) File.Delete(destination);
+            MirrorTree(folder, destination);
+        }
+        foreach (var entry in System.IO.Directory.GetFileSystemEntries(to))
+        {
+            if (wanted.Contains(Path.GetFileName(entry))) continue;
+            if (System.IO.Directory.Exists(entry) && new DirectoryInfo(entry).LinkTarget is null) System.IO.Directory.Delete(entry, recursive: true);
+            else File.Delete(entry);
         }
     }
 

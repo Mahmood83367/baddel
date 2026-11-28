@@ -235,14 +235,38 @@ public enum UpdateResolution
 /// <summary>
 /// What is known about an update in progress, kept in a small file so that an
 /// interrupted download or installation can be picked up or cleaned up at the next
-/// start. It records a version and a file name, nothing else.
+/// start. Besides the version and the file name it keeps what the release said the
+/// file is (size and SHA-256) and the channel it was offered on, written when the
+/// download passed its checks. After a restart the waiting file is held to exactly
+/// that; it is never trusted for what it happens to contain by then.
 /// </summary>
-public sealed record UpdateState(string Version, string FileName, UpdateStage Stage, string From)
+public sealed record UpdateState(
+    string Version, string FileName, UpdateStage Stage, string From, long Size = 0, string Sha256 = "", string Channel = "")
 {
     public const string RecordName = "state.json";
     public const string PartialSuffix = ".partial";
+    /// <summary>The record of a portable update's work folder; see <see cref="PortableUpdate"/>.</summary>
+    public const string WorkRecordName = "work.json";
 
-    private sealed record Stored(string version, string fileName, string stage, string from);
+    private sealed record Stored(string? version, string? fileName, string? stage, string? from, long? size, string? sha256, string? channel);
+
+    /// <summary>The record of a package that has just passed its checks.</summary>
+    public static UpdateState For(InstallablePackage package, UpdateStage stage, string from, UpdateChannel channel) =>
+        new(package.Version, package.FileName, stage, from, package.Size, package.Sha256, channel.ToString().ToLowerInvariant());
+
+    /// <summary>
+    /// The package this record describes, if the record is complete: the file name
+    /// is the release's own name for that version, and a size and a SHA-256 were
+    /// recorded.
+    /// </summary>
+    public InstallablePackage? Package(UpdatePackageKind kind)
+    {
+        if (Size <= 0 || Sha256.Length != 64 || !Sha256.All(c => c is (>= '0' and <= '9') or (>= 'a' and <= 'f'))) return null;
+        if (SemanticVersion.Parse(Version) is null || FileName != kind.FileName(Version)) return null;
+        return new InstallablePackage(
+            kind, Version, FileName, UpdateCheck.OfficialReleasePrefix + $"download/v{Version}/{FileName}", Size, Sha256,
+            UpdateCheck.OfficialReleasePrefix + $"tag/v{Version}");
+    }
 
     public static UpdateState? Load(string directory)
     {
@@ -251,7 +275,9 @@ public sealed record UpdateState(string Version, string FileName, UpdateStage St
             var stored = JsonSerializer.Deserialize<Stored>(File.ReadAllText(Path.Combine(directory, RecordName)));
             if (stored is null || stored.version is null || stored.fileName is null) return null;
             if (!Enum.TryParse<UpdateStage>(stored.stage, true, out var stage)) return null;
-            return new UpdateState(stored.version, stored.fileName, stage, stored.from ?? string.Empty);
+            return new UpdateState(
+                stored.version, stored.fileName, stage, stored.from ?? string.Empty, stored.size ?? 0, stored.sha256 ?? string.Empty,
+                stored.channel ?? string.Empty);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
         {
@@ -263,23 +289,25 @@ public sealed record UpdateState(string Version, string FileName, UpdateStage St
     {
         Directory.CreateDirectory(directory);
         var temporary = Path.Combine(directory, RecordName + ".tmp");
-        File.WriteAllText(temporary, JsonSerializer.Serialize(new Stored(Version, FileName, Stage.ToString().ToLowerInvariant(), From)));
+        File.WriteAllText(temporary, JsonSerializer.Serialize(new Stored(Version, FileName, Stage.ToString().ToLowerInvariant(), From, Size, Sha256, Channel)));
         File.Move(temporary, Path.Combine(directory, RecordName), overwrite: true);
     }
 
     /// <summary>
-    /// Removes everything the updater keeps in its folder: the record, the package,
-    /// staging folders and unfinished downloads. Nothing else lives there.
+    /// Removes the record, the package and unfinished downloads: the files in the
+    /// updater's folder. Folders in it, and the record of a portable update's work
+    /// folder, belong to an installation in progress and are left to the code
+    /// that owns them.
     /// </summary>
     public static void Clear(string directory)
     {
         if (!Directory.Exists(directory)) return;
-        foreach (var entry in Directory.EnumerateFileSystemEntries(directory))
+        foreach (var file in Directory.EnumerateFiles(directory))
         {
+            if (Path.GetFileName(file) == WorkRecordName) continue;
             try
             {
-                if (Directory.Exists(entry)) Directory.Delete(entry, recursive: true);
-                else File.Delete(entry);
+                File.Delete(file);
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
@@ -289,11 +317,14 @@ public sealed record UpdateState(string Version, string FileName, UpdateStage St
 
     /// <summary>
     /// Called at start. Unfinished downloads are always removed. A recorded update
-    /// is finished if the running version has reached it, offered again if its
-    /// verified package is still intact, and discarded otherwise.
+    /// is finished if the running version has reached it. It is offered again only
+    /// if all of this holds: the record carries the release's size and SHA-256, it
+    /// was offered on the channel that is selected now, the waiting file still has
+    /// exactly that size and SHA-256, and the platform's own check accepts it.
+    /// Otherwise it is discarded.
     /// </summary>
     public static (UpdateResolution Resolution, UpdateState? State) Resolve(
-        string directory, string runningVersion, Func<string, UpdateState, bool> isIntact)
+        string directory, string runningVersion, UpdateChannel channel, UpdatePackageKind kind, Func<string, UpdateState, bool> isIntact)
     {
         if (!Directory.Exists(directory)) return (UpdateResolution.Nothing, null);
         foreach (var partial in Directory.EnumerateFiles(directory, "*" + PartialSuffix))
@@ -315,8 +346,9 @@ public sealed record UpdateState(string Version, string FileName, UpdateStage St
             Clear(directory);
             return (UpdateResolution.Completed, state);
         }
-        var package = Path.Combine(directory, state.FileName);
-        if (!File.Exists(package) || !isIntact(package, state))
+        var file = Path.Combine(directory, state.FileName);
+        if (state.Package(kind) is not { } expected || state.Channel != channel.ToString().ToLowerInvariant()
+            || !File.Exists(file) || !UpdateFile.Matches(file, expected) || !isIntact(file, state))
         {
             Clear(directory);
             return (UpdateResolution.Discarded, null);
@@ -325,19 +357,40 @@ public sealed record UpdateState(string Version, string FileName, UpdateStage St
     }
 }
 
+/// <summary>What a swap will do, decided before anything is moved.</summary>
+/// <param name="Replace">Files of the old version that the new version also has.</param>
+/// <param name="Add">Files only the new version has.</param>
+/// <param name="Remove">Files only the old version had.</param>
+/// <param name="NewFolders">Folders that do not exist yet and will be created.</param>
+/// <param name="NewHashes">The SHA-256 of every file the new version brings.</param>
+public sealed record SwapPlan(
+    IReadOnlyList<string> Replace, IReadOnlyList<string> Add, IReadOnlyList<string> Remove, IReadOnlyList<string> NewFolders,
+    IReadOnlyDictionary<string, string> NewHashes);
+
 /// <summary>
 /// Replaces the files of a portable installation with a new version, keeping the
-/// old files until the new version has started. Used where Baddel owns its own
-/// folder: the extracted Windows ZIP and the per-user Linux installation. A
-/// package manager's files are never touched this way.
+/// old files until the new version has started.
 ///
-/// The old files are moved aside, not deleted: on Windows a running program can be
-/// renamed but not overwritten. If anything fails half-way, what was moved is
-/// moved back, so the folder is either entirely the old version or entirely the
-/// new one.
+/// The installation folder may hold other things: Baddel may have been unpacked
+/// next to someone's documents. So a swap never works on the folder as a whole.
+/// It works on a list of files, and only on files it can prove are Baddel's: a
+/// file is replaced or removed only if the installed <c>SHA256SUMS.txt</c> lists
+/// it and its contents still have the listed SHA-256. If a file the new version
+/// needs to write is in the way and cannot be proven to be Baddel's, nothing is
+/// changed at all (<see cref="Plan"/> returns <c>null</c>).
+///
+/// Old files are moved aside, never deleted: on Windows a running program can be
+/// renamed but not overwritten. What was moved is written down first, so a swap
+/// that is cut off can be undone later, any number of times.
 /// </summary>
 public static class DirectorySwap
 {
+    public const string ChecksumsName = "SHA256SUMS.txt";
+    public const string JournalName = "journal.txt";
+    public const string KeptName = "files";
+    private const string DiscardedName = "discarded";
+    private static readonly string[] MainPrograms = { "Baddel.exe", "baddel" };
+
     /// <summary>
     /// Extracts a ZIP that holds exactly one top-level folder and returns that
     /// folder. Entries that would land outside the target are refused.
@@ -368,37 +421,6 @@ public static class DirectorySwap
         {
             return null;
         }
-    }
-
-    /// <summary>
-    /// Checks the <c>SHA256SUMS.txt</c> inside an extracted package: every listed
-    /// file is present with that hash.
-    /// </summary>
-    public static bool InnerChecksumsHold(string folder)
-    {
-        var sums = Path.Combine(folder, "SHA256SUMS.txt");
-        if (!File.Exists(sums)) return false;
-        var listed = 0;
-        foreach (var line in File.ReadAllLines(sums))
-        {
-            if (line.Trim().Length == 0) continue;
-            var parts = line.Split("  ", 2);
-            if (parts.Length != 2 || parts[1].Contains("..")) return false;
-            var actual = UpdateFile.Sha256(Path.Combine(folder, parts[1].Replace('/', Path.DirectorySeparatorChar)));
-            if (actual is null || !actual.Value.Hex.Equals(parts[0], StringComparison.OrdinalIgnoreCase)) return false;
-            listed++;
-        }
-        return listed > 0;
-    }
-
-    /// <summary>In the backup folder: the names the new version added, one per line.</summary>
-    private const string AddedList = ".baddel-added";
-
-    /// <summary>Renames a file or a folder; both must be on the same volume.</summary>
-    private static void MoveEntry(string from, string to)
-    {
-        if (Directory.Exists(from)) Directory.Move(from, to);
-        else File.Move(from, to);
     }
 
     /// <summary>
@@ -444,105 +466,225 @@ public static class DirectorySwap
         }
     }
 
+    private static bool IsSafeRelative(string relative) =>
+        relative.Length > 0 && !relative.Contains('\\') && !relative.Contains(':')
+        && relative.Split('/').All(part => part.Length > 0 && part != "." && part != "..");
+
+    private static string At(string folder, string relative) => Path.Combine(folder, relative.Replace('/', Path.DirectorySeparatorChar));
+
+    private static bool IsLink(string path) => new FileInfo(path).LinkTarget is not null;
+
+    private static string? HashOf(string path) => UpdateFile.Sha256(path)?.Hex;
+
     /// <summary>
-    /// Moves every top-level entry of <paramref name="newFolder"/> into
-    /// <paramref name="installFolder"/>, first moving the entry it replaces into
-    /// <paramref name="backupFolder"/>. Returns <c>false</c>, with everything put
-    /// back, if any step fails.
+    /// Reads a <c>SHA256SUMS.txt</c>: relative path to lower-case SHA-256. Returns
+    /// <c>null</c> if the file is missing, empty or not in that form.
     /// </summary>
-    public static bool Apply(string installFolder, string newFolder, string backupFolder)
+    public static IReadOnlyDictionary<string, string>? ReadChecksums(string folder)
     {
-        var moved = new List<(string From, string To)>();
         try
         {
-            Directory.CreateDirectory(backupFolder);
-            foreach (var entry in Directory.EnumerateFileSystemEntries(newFolder).ToList())
+            var result = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var line in File.ReadAllLines(Path.Combine(folder, ChecksumsName)))
             {
-                var name = Path.GetFileName(entry);
-                var installed = Path.Combine(installFolder, name);
-                if (File.Exists(installed) || Directory.Exists(installed))
-                {
-                    var kept = Path.Combine(backupFolder, name);
-                    MoveEntry(installed, kept);
-                    moved.Add((kept, installed));
-                }
-                else
-                {
-                    // Something the old version did not have: noted, so a rollback removes it.
-                    File.AppendAllText(Path.Combine(backupFolder, AddedList), name + "\n");
-                }
-                MoveEntry(entry, installed);
-                moved.Add((installed, entry));
+                if (line.Trim().Length == 0) continue;
+                var parts = line.Split("  ", 2);
+                if (parts.Length != 2 || parts[0].Length != 64 || !parts[0].All(Uri.IsHexDigit) || !IsSafeRelative(parts[1])) return null;
+                if (parts[1] == ChecksumsName) return null;
+                result[parts[1]] = parts[0].ToLowerInvariant();
             }
-            return true;
+            return result.Count > 0 ? result : null;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            for (var index = moved.Count - 1; index >= 0; index--)
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Checks the <c>SHA256SUMS.txt</c> inside an unpacked package: every listed
+    /// file is present, is a regular file, and has that hash.
+    /// </summary>
+    public static bool InnerChecksumsHold(string folder)
+    {
+        if (ReadChecksums(folder) is not { } listed) return false;
+        foreach (var (relative, hash) in listed)
+        {
+            var path = At(folder, relative);
+            if (!File.Exists(path) || IsLink(path) || HashOf(path) != hash) return false;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Decides what a swap would do, and whether it may happen. Returns
+    /// <c>null</c>, with the offending path in <paramref name="conflict"/>, when
+    /// the installed files cannot be told apart from other files: there is no
+    /// usable installed <c>SHA256SUMS.txt</c>, or a path the new version needs is
+    /// taken by a folder, a link, or a file that is not an unchanged file of the
+    /// installed version.
+    /// </summary>
+    public static SwapPlan? Plan(string installFolder, string newFolder, out string? conflict)
+    {
+        conflict = ChecksumsName;
+        var incoming = ReadChecksums(newFolder);
+        var installed = ReadChecksums(installFolder);
+        var incomingList = At(newFolder, ChecksumsName);
+        if (incoming is null || installed is null || HashOf(incomingList) is not { } listHash || IsLink(At(installFolder, ChecksumsName))) return null;
+
+        var hashes = new Dictionary<string, string>(incoming, StringComparer.Ordinal) { [ChecksumsName] = listHash };
+        var replace = new List<string>();
+        var add = new List<string>();
+        var folders = new List<string>();
+        // The main program goes last: while the old program is the one that starts,
+        // an interrupted swap is recognised and undone.
+        foreach (var relative in hashes.Keys.OrderBy(name => MainPrograms.Contains(name) ? 1 : 0).ThenBy(name => name, StringComparer.Ordinal))
+        {
+            conflict = relative;
+            var path = At(installFolder, relative);
+            if (Directory.Exists(path)) return null;
+            if (File.Exists(path))
             {
-                try { MoveEntry(moved[index].From, moved[index].To); }
-                catch (Exception inner) when (inner is IOException or UnauthorizedAccessException) { }
+                if (IsLink(path)) return null;
+                // The installed list itself is Baddel's if it vouches for the files around it.
+                if (relative != ChecksumsName && !(installed.TryGetValue(relative, out var known) && HashOf(path) == known)) return null;
+                replace.Add(relative);
+                continue;
             }
+            // Every folder on the way is a real folder, or does not exist yet.
+            var parts = relative.Split('/');
+            for (var depth = 1; depth < parts.Length; depth++)
+            {
+                var folder = string.Join('/', parts[..depth]);
+                var folderPath = At(installFolder, folder);
+                if (File.Exists(folderPath)) return null;
+                if (Directory.Exists(folderPath))
+                {
+                    if (new DirectoryInfo(folderPath).LinkTarget is not null) return null;
+                }
+                else if (!folders.Contains(folder))
+                {
+                    folders.Add(folder);
+                }
+            }
+            add.Add(relative);
+        }
+        // The program that is running must be among the files being replaced.
+        if (!replace.Any(name => MainPrograms.Contains(name)))
+        {
+            conflict = MainPrograms[0];
+            return null;
+        }
+        var remove = new List<string>();
+        foreach (var (relative, known) in installed)
+        {
+            if (hashes.ContainsKey(relative)) continue;
+            var path = At(installFolder, relative);
+            // A file of the old version that was changed, or is not there, is left alone.
+            if (File.Exists(path) && !IsLink(path) && HashOf(path) == known) remove.Add(relative);
+        }
+        conflict = null;
+        return new SwapPlan(replace, add, remove, folders, hashes);
+    }
+
+    private static void Move(string from, string to)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(to)!);
+        File.Move(from, to, overwrite: false);
+    }
+
+    /// <summary>
+    /// Carries out a plan: writes it into <paramref name="backupFolder"/>, then, one
+    /// file at a time, moves the old file there and the new file into place. If a
+    /// step fails, everything is put back and <c>false</c> is returned.
+    /// </summary>
+    public static bool Apply(string installFolder, string newFolder, string backupFolder, SwapPlan plan)
+    {
+        try
+        {
+            var kept = Path.Combine(backupFolder, KeptName);
+            Directory.CreateDirectory(kept);
+            var lines = new List<string>();
+            lines.AddRange(plan.NewFolders.Select(folder => $"M - {folder}"));
+            lines.AddRange(plan.Remove.Select(relative => $"D - {relative}"));
+            lines.AddRange(plan.Add.Select(relative => $"A {plan.NewHashes[relative]} {relative}"));
+            lines.AddRange(plan.Replace.Select(relative => $"R {plan.NewHashes[relative]} {relative}"));
+            var journal = Path.Combine(backupFolder, JournalName);
+            File.WriteAllLines(journal + ".tmp", lines);
+            File.Move(journal + ".tmp", journal, overwrite: false);
+
+            foreach (var relative in plan.Remove) Move(At(installFolder, relative), At(kept, relative));
+            foreach (var relative in plan.Add) Move(At(newFolder, relative), At(installFolder, relative));
+            foreach (var relative in plan.Replace)
+            {
+                Move(At(installFolder, relative), At(kept, relative));
+                Move(At(newFolder, relative), At(installFolder, relative));
+            }
+            return true;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or KeyNotFoundException)
+        {
+            Rollback(installFolder, backupFolder);
             return false;
         }
     }
 
     /// <summary>
-    /// Puts the old version back: every entry kept in the backup folder returns to
-    /// the installation folder, replacing what the update put there.
+    /// Puts the old version back, from what <see cref="Apply"/> wrote down. A file
+    /// the update put in place is taken out only if it still is that file (its
+    /// SHA-256); anything else found at such a path is left where it is. Safe to
+    /// call again after being interrupted. Returns <c>true</c> once every old
+    /// file is back in its place.
     /// </summary>
     public static bool Rollback(string installFolder, string backupFolder)
     {
-        if (!Directory.Exists(backupFolder)) return false;
+        var journal = Path.Combine(backupFolder, JournalName);
+        if (!File.Exists(journal)) return false;
         try
         {
-            var addedList = Path.Combine(backupFolder, AddedList);
-            if (File.Exists(addedList))
+            var kept = Path.Combine(backupFolder, KeptName);
+            var discarded = Path.Combine(backupFolder, DiscardedName);
+            var complete = true;
+            var created = new List<string>();
+            foreach (var line in File.ReadAllLines(journal))
             {
-                foreach (var name in File.ReadAllLines(addedList))
+                var parts = line.Split(' ', 3);
+                if (parts.Length != 3 || !IsSafeRelative(parts[2])) continue;
+                var (kind, hash, relative) = (parts[0], parts[1], parts[2]);
+                var installed = At(installFolder, relative);
+                var old = At(kept, relative);
+                if (kind == "M")
                 {
-                    if (name.Length == 0 || name.Contains('/') || name.Contains('\\') || name.StartsWith('.')) continue;
-                    var added = Path.Combine(installFolder, name);
-                    if (Directory.Exists(added)) Directory.Delete(added, recursive: true);
-                    else File.Delete(added);
+                    created.Add(relative);
+                    continue;
                 }
-                File.Delete(addedList);
+                // "R" and "D": nothing to do if the old file was never moved, or is back already.
+                if (kind != "A" && !File.Exists(old)) continue;
+                if (File.Exists(installed))
+                {
+                    if (kind == "D" || IsLink(installed) || HashOf(installed) != hash)
+                    {
+                        // Not what the update put there. It stays, and so does the old file in the backup.
+                        if (kind != "A") complete = false;
+                        continue;
+                    }
+                    var aside = At(discarded, relative);
+                    Directory.CreateDirectory(Path.GetDirectoryName(aside)!);
+                    File.Move(installed, aside, overwrite: true);
+                }
+                if (kind != "A") Move(old, installed);
             }
-            foreach (var kept in Directory.EnumerateFileSystemEntries(backupFolder).ToList())
+            // Folders the update created are removed again if nothing is in them.
+            foreach (var folder in created.OrderByDescending(name => name.Length))
             {
-                var installed = Path.Combine(installFolder, Path.GetFileName(kept));
-                var aside = installed + ".failed-update";
-                if (File.Exists(installed) || Directory.Exists(installed)) MoveEntry(installed, aside);
-                MoveEntry(kept, installed);
-                try
-                {
-                    if (Directory.Exists(aside)) Directory.Delete(aside, recursive: true);
-                    else if (File.Exists(aside)) File.Delete(aside);
-                }
-                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-                {
-                    // A file still in use is left under its ".failed-update" name.
-                }
+                var path = At(installFolder, folder);
+                if (Directory.Exists(path) && !Directory.EnumerateFileSystemEntries(path).Any()) Directory.Delete(path, recursive: false);
             }
-            Directory.Delete(backupFolder, recursive: true);
-            return true;
+            return complete && (!Directory.Exists(kept) || !Directory.EnumerateFiles(kept, "*", SearchOption.AllDirectories).Any());
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             return false;
-        }
-    }
-
-    /// <summary>The new version has started: the old files are no longer needed.</summary>
-    public static void Commit(string backupFolder)
-    {
-        try
-        {
-            if (Directory.Exists(backupFolder)) Directory.Delete(backupFolder, recursive: true);
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            // Tried again at the next start.
         }
     }
 }
@@ -558,6 +700,11 @@ public enum PortableStart
     RolledBack,
 }
 
+/// <param name="Folder">The unpacked new version, when staging succeeded.</param>
+/// <param name="Refusal">Otherwise why not: <c>packageMismatch</c>, <c>unfinishedUpdate</c>,
+/// <c>notWritable</c>, <c>badPackage</c>, or <c>foreignFile</c> with <paramref name="Conflict"/>.</param>
+public sealed record StageResult(string? Folder, string? Refusal = null, string? Conflict = null);
+
 /// <summary>
 /// The steps of updating a portable installation, in the order they happen:
 /// <see cref="Stage"/> unpacks the verified package into a work folder inside the
@@ -565,118 +712,221 @@ public enum PortableStart
 /// <see cref="Swap"/> exchanges old and new, the caller checks that the new
 /// version starts and calls <see cref="Undo"/> if it does not, and the new
 /// version's <see cref="AtStart"/> removes the old files.
+///
+/// The work folder is the only thing this code ever deletes as a whole, so it must
+/// be provably its own. It gets a random name when it is created, and that name
+/// and a random token are written to <c>work.json</c> in the updater's folder in
+/// the user's own application data; the same token is written inside the work
+/// folder. A folder is treated as the work folder only if all three agree. A
+/// folder that merely has a Baddel-looking name is never touched.
 /// </summary>
 public static class PortableUpdate
 {
-    public const string WorkFolderName = ".baddel-update";
+    public const string WorkFolderPrefix = ".baddel-update-";
     public const string NewName = "new";
     public const string PreviousName = "previous";
+    public const string OwnerName = "owner";
     private const string FinishedMarker = "finished";
 
+    private sealed record WorkRecord(string? folder, string? token);
+
     /// <summary>
-    /// Checks the package once more, unpacks it, and checks what came out: one
-    /// folder named after the release, whose own checksum list holds. Returns the
-    /// unpacked folder, or <c>null</c> with the work folder removed.
+    /// Whether files can be created in a folder. The probe has a random name, is
+    /// created only if nothing has that name, and removes itself when closed; no
+    /// existing file is opened, written or deleted.
     /// </summary>
-    public static string? Stage(string packageFile, string workFolder, InstallablePackage package)
+    public static bool CanWrite(string folder)
     {
-        if (!UpdateFile.Matches(packageFile, package)) return null;
-        DeleteFolder(workFolder);
+        try
+        {
+            var probe = Path.Combine(folder, ".baddel-probe-" + Guid.NewGuid().ToString("N"));
+            using var stream = new FileStream(probe, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose);
+            return true;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// The work folder of this installation, if one exists and is provably this
+    /// updater's: named in <c>work.json</c>, directly inside the installation
+    /// folder, a real folder, and carrying the same token.
+    /// </summary>
+    public static string? OwnedWorkFolder(string installFolder, string updatesDirectory)
+    {
+        try
+        {
+            var record = JsonSerializer.Deserialize<WorkRecord>(File.ReadAllText(Path.Combine(updatesDirectory, UpdateState.WorkRecordName)));
+            if (record?.folder is not { } name || record.token is not { Length: >= 32 } token) return null;
+            if (!name.StartsWith(WorkFolderPrefix, StringComparison.Ordinal) || name.Length <= WorkFolderPrefix.Length
+                || !name[WorkFolderPrefix.Length..].All(Uri.IsHexDigit))
+            {
+                return null;
+            }
+            var folder = Path.Combine(installFolder, name);
+            if (!Directory.Exists(folder) || new DirectoryInfo(folder).LinkTarget is not null) return null;
+            var owner = Path.Combine(folder, OwnerName);
+            return File.Exists(owner) && File.ReadAllText(owner) == token ? folder : null;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Whether an owned work folder holds old files that have not been put back or dropped.</summary>
+    private static bool HoldsBackup(string workFolder) =>
+        File.Exists(Path.Combine(workFolder, PreviousName, DirectorySwap.JournalName)) && !File.Exists(Path.Combine(workFolder, FinishedMarker));
+
+    /// <summary>
+    /// Checks a package, unpacks it into <paramref name="targetFolder"/>, which
+    /// must not exist yet, and checks what came out: one folder named after the
+    /// release, whose own checksum list holds. Returns the unpacked folder.
+    /// </summary>
+    public static string? Unpack(string packageFile, string targetFolder, InstallablePackage package)
+    {
+        if (!UpdateFile.Matches(packageFile, package) || Directory.Exists(targetFolder) || File.Exists(targetFolder)) return null;
         string? folder;
         string expected;
         switch (package.Kind)
         {
             case UpdatePackageKind.WindowsPortable:
-                folder = DirectorySwap.ExtractSingleFolderZip(packageFile, Path.Combine(workFolder, NewName));
+                folder = DirectorySwap.ExtractSingleFolderZip(packageFile, targetFolder);
                 expected = Path.GetFileNameWithoutExtension(package.Kind.FileName(package.Version));
                 break;
             case UpdatePackageKind.LinuxArchive:
-                folder = DirectorySwap.ExtractSingleFolderTarGz(packageFile, Path.Combine(workFolder, NewName));
+                folder = DirectorySwap.ExtractSingleFolderTarGz(packageFile, targetFolder);
                 expected = package.Kind.FileName(package.Version)[..^".tar.gz".Length];
                 break;
             default:
                 return null;
         }
-        if (folder is null || Path.GetFileName(folder) != expected || !DirectorySwap.InnerChecksumsHold(folder))
+        return folder is not null && Path.GetFileName(folder) == expected && DirectorySwap.InnerChecksumsHold(folder) ? folder : null;
+    }
+
+    /// <summary>
+    /// Prepares an update of the installation in <paramref name="installFolder"/>:
+    /// creates the work folder, unpacks the verified package into it, and makes
+    /// sure the swap could be carried out without touching a file that is not
+    /// Baddel's. Nothing in the installation is changed. An earlier update whose
+    /// old files are still set aside is never overwritten: it has to be finished
+    /// or undone first (<see cref="AtStart"/>).
+    /// </summary>
+    public static StageResult Stage(string packageFile, string installFolder, string updatesDirectory, InstallablePackage package)
+    {
+        if (!UpdateFile.Matches(packageFile, package)) return new StageResult(null, "packageMismatch");
+        if (OwnedWorkFolder(installFolder, updatesDirectory) is { } earlier)
         {
-            DeleteFolder(workFolder);
-            return null;
+            if (HoldsBackup(earlier)) return new StageResult(null, "unfinishedUpdate");
+            if (!DeleteWork(earlier, updatesDirectory)) return new StageResult(null, "notWritable");
         }
-        return folder;
+        try
+        {
+            string name;
+            string work;
+            do
+            {
+                name = WorkFolderPrefix + Guid.NewGuid().ToString("N")[..16];
+                work = Path.Combine(installFolder, name);
+            }
+            while (Directory.Exists(work) || File.Exists(work));
+            var token = Guid.NewGuid().ToString("N") + Guid.NewGuid().ToString("N");
+
+            // The record first: a folder is only ever treated as the work folder through it.
+            Directory.CreateDirectory(updatesDirectory);
+            var record = Path.Combine(updatesDirectory, UpdateState.WorkRecordName);
+            File.WriteAllText(record + ".tmp", JsonSerializer.Serialize(new WorkRecord(name, token)));
+            File.Move(record + ".tmp", record, overwrite: true);
+            Directory.CreateDirectory(work);
+            using (var owner = new FileStream(Path.Combine(work, OwnerName), FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                owner.Write(System.Text.Encoding.ASCII.GetBytes(token));
+            }
+
+            var folder = Unpack(packageFile, Path.Combine(work, NewName), package);
+            if (folder is null)
+            {
+                DeleteWork(work, updatesDirectory);
+                return new StageResult(null, "badPackage");
+            }
+            if (DirectorySwap.Plan(installFolder, folder, out var conflict) is null)
+            {
+                DeleteWork(work, updatesDirectory);
+                return new StageResult(null, "foreignFile", conflict);
+            }
+            return new StageResult(folder);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return new StageResult(null, "notWritable");
+        }
     }
 
     /// <summary>Exchanges the installed files for the staged ones, keeping the old ones in the work folder.</summary>
-    public static bool Swap(string installFolder, string workFolder)
+    public static bool Swap(string installFolder, string updatesDirectory)
     {
-        var staged = StagedFolder(workFolder);
-        return staged is not null && DirectorySwap.Apply(installFolder, staged, Path.Combine(workFolder, PreviousName));
+        if (OwnedWorkFolder(installFolder, updatesDirectory) is not { } work || HoldsBackup(work)) return false;
+        if (StagedFolder(work) is not { } staged || DirectorySwap.Plan(installFolder, staged, out _) is not { } plan) return false;
+        return DirectorySwap.Apply(installFolder, staged, Path.Combine(work, PreviousName), plan);
     }
 
-    /// <summary>Puts the old version back and removes the work folder.</summary>
-    public static bool Undo(string installFolder, string workFolder)
+    /// <summary>Puts the old version back and, once it is all back, removes the work folder.</summary>
+    public static bool Undo(string installFolder, string updatesDirectory)
     {
-        var restored = DirectorySwap.Rollback(installFolder, Path.Combine(workFolder, PreviousName));
-        if (restored) DeleteFolder(workFolder);
-        return restored;
+        if (OwnedWorkFolder(installFolder, updatesDirectory) is not { } work) return false;
+        if (!DirectorySwap.Rollback(installFolder, Path.Combine(work, PreviousName))) return false;
+        DeleteWork(work, updatesDirectory);
+        return true;
     }
 
     /// <summary>
     /// Called when the app starts, before anything else about updates. Finishes a
     /// completed update, puts the old version back after one that was cut off, and
-    /// removes downloads that are unfinished or no longer intact.
+    /// removes downloads that are unfinished or no longer intact. Only the work
+    /// folder this updater can prove is its own is ever touched.
     /// </summary>
     public static PortableStart AtStart(
-        string installFolder, string updatesDirectory, string runningVersion, Func<string, UpdateState, bool> isIntact)
+        string installFolder, string updatesDirectory, string runningVersion, UpdateChannel channel, UpdatePackageKind kind)
     {
-        var work = Path.Combine(installFolder, WorkFolderName);
-        var previous = Path.Combine(work, PreviousName);
-        var marker = Path.Combine(work, FinishedMarker);
-        var (resolution, state) = UpdateState.Resolve(updatesDirectory, runningVersion, isIntact);
+        var (resolution, state) = UpdateState.Resolve(updatesDirectory, runningVersion, channel, kind, (_, _) => true);
+        var waiting = resolution == UpdateResolution.Resumable ? PortableStart.ReadyToInstall : PortableStart.Nothing;
         try
         {
-            if (resolution == UpdateResolution.Completed)
+            if (OwnedWorkFolder(installFolder, updatesDirectory) is not { } work)
             {
-                // Entries a cut-off swap had not moved yet are moved now.
-                if (StagedFolder(work) is { } staged && Directory.Exists(previous)) DirectorySwap.Apply(installFolder, staged, previous);
-                if (Directory.Exists(work)) File.WriteAllText(marker, string.Empty);
-                RemoveFinished(work);
-                return PortableStart.Finished;
+                return resolution == UpdateResolution.Completed ? PortableStart.Finished : waiting;
             }
-            if (File.Exists(marker))
+            var marker = Path.Combine(work, FinishedMarker);
+            if (resolution == UpdateResolution.Completed || File.Exists(marker))
             {
-                // A finished update whose old files could not be removed last time.
-                RemoveFinished(work);
-                return resolution == UpdateResolution.Resumable ? PortableStart.ReadyToInstall : PortableStart.Nothing;
+                // The new version is running. The marker outlives a removal that fails
+                // because an old file is still in use, so the leftovers are never
+                // mistaken for an update that was cut off.
+                if (!File.Exists(marker)) File.WriteAllText(marker, string.Empty);
+                DeleteWork(work, updatesDirectory);
+                return resolution == UpdateResolution.Completed ? PortableStart.Finished : waiting;
             }
-            if (Directory.Exists(previous))
+            if (HoldsBackup(work))
             {
-                // The swap was cut off: the old files go back where they were.
-                Undo(installFolder, work);
+                // The swap was cut off: the old files go back where they were. If
+                // they cannot all go back now, they stay set aside for the next start.
+                if (!DirectorySwap.Rollback(installFolder, Path.Combine(work, PreviousName))) return PortableStart.Nothing;
+                DeleteWork(work, updatesDirectory);
                 if (resolution == UpdateResolution.Resumable && state is not null)
                 {
                     (state with { Stage = UpdateStage.Verified }).Save(updatesDirectory);
                 }
                 return PortableStart.RolledBack;
             }
-            DeleteFolder(work);
-            return resolution == UpdateResolution.Resumable ? PortableStart.ReadyToInstall : PortableStart.Nothing;
+            DeleteWork(work, updatesDirectory);
+            return waiting;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             return PortableStart.Nothing;
         }
-    }
-
-    /// <summary>
-    /// Removes the work folder of a finished update, the old files first. If one
-    /// of them is still in use, the marker stays, so the next start tries again
-    /// and never mistakes the leftovers for an update that was cut off.
-    /// </summary>
-    private static void RemoveFinished(string workFolder)
-    {
-        var previous = Path.Combine(workFolder, PreviousName);
-        DeleteFolder(previous);
-        if (!Directory.Exists(previous)) DeleteFolder(workFolder);
     }
 
     private static string? StagedFolder(string workFolder)
@@ -687,6 +937,35 @@ public static class PortableUpdate
         return folders.Length == 1 ? folders[0] : null;
     }
 
+    /// <summary>
+    /// Removes a work folder that <see cref="OwnedWorkFolder"/> returned, the token
+    /// last, and then its record. If something in it is still in use, the token
+    /// and the record stay, so the next start can finish the removal.
+    /// </summary>
+    private static bool DeleteWork(string workFolder, string updatesDirectory)
+    {
+        try
+        {
+            foreach (var entry in Directory.EnumerateFileSystemEntries(workFolder).ToList())
+            {
+                var name = Path.GetFileName(entry);
+                if (name is OwnerName or FinishedMarker) continue;
+                if (Directory.Exists(entry) && new DirectoryInfo(entry).LinkTarget is null) Directory.Delete(entry, recursive: true);
+                else File.Delete(entry);
+            }
+            File.Delete(Path.Combine(workFolder, FinishedMarker));
+            File.Delete(Path.Combine(workFolder, OwnerName));
+            Directory.Delete(workFolder, recursive: false);
+            File.Delete(Path.Combine(updatesDirectory, UpdateState.WorkRecordName));
+            return true;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Removes a folder in the updater's own data folder. Never used on an installation folder.</summary>
     public static void DeleteFolder(string folder)
     {
         try

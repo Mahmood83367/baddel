@@ -93,6 +93,9 @@ internal static class Program
                 return XkbGroup(args.ElementAtOrDefault(1));
         }
 
+        // A per-user update that was cut off is undone before Baddel carries on.
+        LinuxUpdater.RecoverAtStart();
+
         var settings = LinuxSettings.Load();
         var groups = SessionGroups();
         var (latin, arabic) = settings.Resolve(groups);
