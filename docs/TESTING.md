@@ -17,10 +17,11 @@ the stable channel, and Windows and Linux packages with and without a trusted
 key and a signed manifest.
 
 **macOS, automated** (`swift test`, 48 tests; and
-`macos/scripts/update-verify-check.sh`, run on the release Mac and on a
-GitHub-hosted macOS 15 runner against the published, notarized
+`macos/scripts/update-verify-check.sh`, 25 checks, run on the release Mac and
+on a GitHub-hosted macOS 15 runner against the published, notarized
 `Baddel-0.2.2-macos-universal.pkg`). Every case asks the built app whether it
-would accept a file; nothing is installed or opened.
+would accept a file; nothing is installed or opened. Each recovery case is a
+separate process, as after a restart.
 
 | Check | Result |
 |---|---|
@@ -35,6 +36,14 @@ would accept a file; nothing is installed or opened.
 | Interrupted download: partial file removed, nothing offered | Passed |
 | Installation started, old version still running: offered again | Passed |
 | Waiting package altered: discarded | Passed |
+| Asked again after another restart: still offered, nothing changed | Passed |
+| The waiting file is a genuine, notarized Baddel installer, but the record says the release published a different file (another SHA-256, or another size) | Discarded |
+| A record without the release's size and SHA-256 | Discarded |
+| File and record both replaced by an unsigned package, so that they match each other | Discarded, by the publisher check |
+| Downloaded on the preview channel, preview still selected | Offered |
+| Downloaded on preview, channel switched to stable; downloaded on stable, switched to preview | Discarded |
+| Start-up recovery and hand-off run the way the app runs them, without opening the Installer (`--update-responsiveness`): both reach the Installer step, the record says installation started and carries the release digest | Passed |
+| Longest time the main thread was kept from running during that | 7 to 12 ms over three runs on the release Mac; the check fails at 250 ms |
 | New version running: finished, folder emptied | Passed |
 | A record pointing outside the updates folder: discarded | Passed |
 
@@ -47,8 +56,8 @@ branch told to regard itself as 0.2.1:
 | `--update-fetch stable`: the published installer is downloaded from GitHub, verified (hash, Developer ID Installer of team 7NGNGSXQK5, notarization, contents, version) and left ready to install | Passed |
 | `--update-pending` after that: resumable; after altering the file: discarded; as version 0.2.2: completed and cleaned | Passed |
 
-**Windows and Linux rules, automated** (`dotnet test`, 44 core tests on
-`windows-latest` and on Ubuntu 24.04, 8 Linux-layer tests). The release in
+**Windows and Linux rules, automated** (`dotnet test`, 46 core tests on
+`windows-latest` and on Ubuntu 24.04, 10 Linux-layer tests). The release in
 these tests exists only in memory, and its manifest is signed with a key that
 is generated for the test run and discarded; no request leaves the process.
 
@@ -68,8 +77,20 @@ is generated for the test run and discarded; no request leaves the process.
 | New version does not start | Old version put back; files only the new version had are removed |
 | Package altered between verification and unpacking; folder of another version inside | Refused |
 | ZIP or tar entry outside the target folder; a link in the tar; loose files | Refused |
-| **On Windows:** the program being replaced is running (a copy of `cmd.exe`): moved aside, moved back, moved aside again; its file is removed only after it exits | Passed |
-| **On Linux:** per-user installation updated with the real `install.sh` in a throwaway home; a new version that does not start, or reports another version, is put back; settings and the launcher link unchanged | Passed |
+| A waiting package after a restart: held to the recorded size and SHA-256; a record without them, a replaced file, another channel | Discarded, as on macOS |
+| **Shared folder.** The installation folder also holds files and folders that are not Baddel's, among them a `.baddel-update` folder, a `.baddel-write-check` file and a `.baddel-update-…` folder with a token file and a journal inside. After the write probe, a start with nothing going on, staging, staging again, a swap, a cut-off swap undone at the next start, and a completed update | Every one of them is byte for byte as before; only Baddel's own work folder was created and removed |
+| A record in the updates folder that names one of those folders, with a wrong token, a short token, a name without the prefix, `..`, or not JSON | Not treated as the work folder; nothing removed |
+| A second update while old files are still set aside | Refused (`unfinishedUpdate`); the set-aside files unchanged |
+| A file of the installed version that was edited; somebody's file, or a folder, where the new version would add a file; a file where it needs a folder; no installed checksum list; a checksum list that belongs to something else | Update refused naming the path; folder exactly as before |
+| Putting the old version back after somebody replaced a file the update had put in place | That file is left alone; the old file stays set aside; reported as not complete |
+| Putting the old version back, asked twice | Second time changes nothing |
+| **On Windows:** the program being replaced is running (a copy of `cmd.exe`): moved aside, moved back while it runs, moved aside again; after the "new version" starts, the old program's file cannot be removed yet and that is neither an error nor taken for a cut-off update; removed after it exits | Passed |
+| **On Linux:** per-user installation updated with the real `install.sh` in a throwaway home; a new version that does not start, or reports another version, is put back; settings, the launcher link and an unrelated file next to the installation unchanged | Passed |
+| **On Linux, interrupted:** cut off while copying aside (half-made copy discarded, installation untouched); cut off in the middle of `install.sh` (new program, old or missing other files, marker gone); the recovery itself cut off with the installation emptied; the installation folder gone | Previous version put back each time; asking again changes nothing |
+| Cut off right after `install.sh` finished | The completely installed new version is kept; leftovers removed |
+| A retry while the copy of the old version still exists and the installation is half new | Refused; the copy still holds the old version; recovery then puts it back and the update goes through |
+| Another version installed by hand since the interruption | Left as it is |
+| Something at the copy's place that Baddel did not make; the copy's place is a link to elsewhere; an updates folder others can enter | Not used, not removed, not followed; nothing changed |
 | Packaged `Baddel.exe --update-probe`: confirms its own version, refuses another; the packaged app has no trusted key and offers nothing as installable | Passed |
 | `tools/update-manifest.py`: write, sign, verify; another key, a changed manifest, a changed, missing or extra-byte package, a damaged signature, a pre-release on the stable channel | 12 checks passed |
 

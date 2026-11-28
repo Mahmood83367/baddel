@@ -245,11 +245,32 @@ jobs:
           Get-Content $out
           Copy-Item $out dist/desktop-checks.txt
           exit $process.ExitCode
+      # A real update of a portable folder: the packaged app of this version is
+      # running, and a package built from the same source that reports a higher
+      # version takes over. That second package exists only for this step; it is
+      # moved out of dist and never uploaded.
+      - name: Update from this version to a newer package, on this throwaway runner
+        shell: pwsh
+        run: |
+          $version = (Get-Content VERSION -Raw).Trim()
+          ./windows/scripts/package-release.ps1 -Version 99.0.0
+          $newer = Join-Path $env:RUNNER_TEMP "Baddel-99.0.0-windows-x64.zip"
+          Move-Item dist/Baddel-99.0.0-windows-x64.zip $newer
+          Remove-Item dist/Baddel-99.0.0-windows-x64.zip.sha256
+          $tool = "windows/src/Baddel.WinCheck/bin/Release/net8.0-windows/baddel-wincheck.exe"
+          $out = Join-Path $env:RUNNER_TEMP "update-checks.txt"
+          $old = (Get-Item "dist/Baddel-$version-windows-x64.zip").FullName
+          $process = Start-Process $tool -ArgumentList "--update-old", "`"$old`"", "--update-new", "`"$newer`"", "--out", "`"$out`"" -Wait -PassThru
+          Get-Content $out
+          Copy-Item $out dist/update-checks.txt
+          exit $process.ExitCode
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: windows-desktop-check-results
-          path: dist/desktop-checks.txt
+          path: |
+            dist/desktop-checks.txt
+            dist/update-checks.txt
           if-no-files-found: ignore
 
   # Prototype. Not a required check. The session is X11 under Xvfb with a

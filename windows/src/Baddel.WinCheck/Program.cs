@@ -5,12 +5,14 @@
 //   baddel-wincheck --dump-layouts <dir>
 //   baddel-wincheck --engine --out results.txt
 //   baddel-wincheck --e2e <path to Baddel.exe> --out results.txt [--notepad]
+//   baddel-wincheck --update-old <package.zip> --update-new <newer package.zip> --out results.txt
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Globalization;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -100,6 +102,7 @@ internal static class Program
             Log($"installedLayoutIds={string.Join(",", InputLanguageSwitcher.InstalledLayouts().Select(l => InputLanguageSwitcher.KlidOf(l) ?? "unknown"))}");
             if (Flag("--engine")) EngineChecks();
             if (Option("--e2e") is { } app) EndToEnd(app, Flag("--notepad"));
+            if (Option("--update-old") is { } oldPackage && Option("--update-new") is { } newPackage) UpdateChecks(oldPackage, newPackage);
         }
         catch (Exception exception)
         {
@@ -602,6 +605,187 @@ internal static class Program
             {
             }
         }
+    }
+
+    // A real update of a portable folder -----------------------------------------
+
+    private static SortedDictionary<string, string> Snapshot(string folder)
+    {
+        var result = new SortedDictionary<string, string>(StringComparer.Ordinal);
+        foreach (var entry in Directory.EnumerateFileSystemEntries(folder, "*", SearchOption.AllDirectories))
+        {
+            var relative = Path.GetRelativePath(folder, entry).Replace(Path.DirectorySeparatorChar, '/');
+            result[relative] = Directory.Exists(entry) ? "<folder>" : UpdateFile.Sha256(entry)?.Hex ?? "<unreadable>";
+        }
+        return result;
+    }
+
+    private static string VersionOf(string package)
+    {
+        var name = Path.GetFileName(package);
+        return name.StartsWith("Baddel-", StringComparison.Ordinal) && name.EndsWith("-windows-x64.zip", StringComparison.Ordinal)
+            ? name.Substring(7, name.Length - 7 - "-windows-x64.zip".Length)
+            : string.Empty;
+    }
+
+    private static InstallablePackage Describe(string zip, string version)
+    {
+        var digest = UpdateFile.Sha256(zip)!.Value;
+        var name = UpdatePackageKind.WindowsPortable.FileName(version);
+        return new InstallablePackage(
+            UpdatePackageKind.WindowsPortable, version, name, UpdateCheck.OfficialReleasePrefix + $"download/v{version}/{name}", digest.Size, digest.Hex,
+            UpdateCheck.OfficialReleasePrefix + $"tag/v{version}");
+    }
+
+    /// <summary>
+    /// Updates a real portable folder from one packaged version to a newer one,
+    /// the way the app does it, with the old version running throughout: unpack,
+    /// swap, ask the new program whether it starts, start it, and let it remove
+    /// the old files. Before that, the same with a "new version" that cannot
+    /// start, which must leave the folder exactly as it was.
+    ///
+    /// What this does not exercise is how the app decides to trust a download (the
+    /// signed manifest): the two packages are handed to it directly. It also ends
+    /// the old version itself where the app would exit on its own.
+    /// Everything happens in a throwaway folder with throwaway settings.
+    /// </summary>
+    private static void UpdateChecks(string oldZip, string newZip)
+    {
+        Log("-- a real update of a portable folder: the packaged old version running, the packaged new one taking over --");
+        if (Process.GetProcessesByName("Baddel").Length > 0)
+        {
+            Check("app not already running", false, "close Baddel first");
+            return;
+        }
+        var oldVersion = VersionOf(oldZip);
+        var newVersion = VersionOf(newZip);
+        var older = SemanticVersion.Parse(oldVersion);
+        var newer = SemanticVersion.Parse(newVersion);
+        if (older is null || newer is null || older.CompareTo(newer) >= 0)
+        {
+            Check("two packages, the second one newer", false, $"old={oldVersion} new={newVersion}");
+            return;
+        }
+        Log($"oldVersion={oldVersion} newVersion={newVersion}");
+        var root = Path.Combine(Path.GetTempPath(), "baddel-update-check-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+        var settings = Path.Combine(root, "settings");
+        var updates = Path.Combine(settings, "Updates");
+        var folder = Path.Combine(root, "Baddel");
+        var started = new List<Process>();
+        Process StartApp(string arguments)
+        {
+            var info = new ProcessStartInfo(Path.Combine(folder, "Baddel.exe"), arguments) { UseShellExecute = false, WorkingDirectory = folder };
+            info.Environment["BADDEL_SETTINGS_DIR"] = settings;
+            info.Environment.Remove("DOTNET_ROOT");
+            var process = Process.Start(info)!;
+            started.Add(process);
+            return process;
+        }
+        try
+        {
+            Directory.CreateDirectory(updates);
+            ZipFile.ExtractToDirectory(oldZip, Path.Combine(root, "unpacked"));
+            Directory.Move(Directory.GetDirectories(Path.Combine(root, "unpacked")).Single(), folder);
+            // Things in the same folder that are not Baddel's, some with names an updater might use.
+            File.WriteAllText(Path.Combine(folder, "my-notes.txt"), "mine");
+            Directory.CreateDirectory(Path.Combine(folder, ".baddel-update"));
+            File.WriteAllText(Path.Combine(folder, ".baddel-update", "keep.txt"), "mine");
+            File.WriteAllText(Path.Combine(folder, ".baddel-write-check"), "mine");
+            var settingsText = new AppSettings { Shortcut = "Ctrl+Shift+F9" }.Serialize();
+            File.WriteAllText(Path.Combine(settings, "settings.json"), settingsText);
+            var before = Snapshot(folder);
+            var packageFile = Path.Combine(updates, UpdatePackageKind.WindowsPortable.FileName(newVersion));
+
+            // A package of the new version whose program is not a program.
+            var brokenRoot = Path.Combine(root, "broken");
+            ZipFile.ExtractToDirectory(newZip, brokenRoot);
+            var brokenFolder = Directory.GetDirectories(brokenRoot).Single();
+            File.WriteAllText(Path.Combine(brokenFolder, "Baddel.exe"), "this is not a program");
+            var brokenHash = UpdateFile.Sha256(Path.Combine(brokenFolder, "Baddel.exe"))!.Value.Hex;
+            var sums = Path.Combine(brokenFolder, DirectorySwap.ChecksumsName);
+            File.WriteAllText(sums, string.Join("\n", File.ReadAllLines(sums).Select(line => line.EndsWith("  Baddel.exe", StringComparison.Ordinal) ? brokenHash + "  Baddel.exe" : line)) + "\n");
+            var brokenZip = Path.Combine(root, UpdatePackageKind.WindowsPortable.FileName(newVersion));
+            ZipFile.CreateFromDirectory(brokenFolder, brokenZip, CompressionLevel.Fastest, includeBaseDirectory: true);
+
+            var old = StartApp(string.Empty);
+            Thread.Sleep(3000);
+            Check("the old version is running from the folder", !old.HasExited);
+            Check("its probe answers with the old version", RunProbe(folder, oldVersion) == 0 && RunProbe(folder, newVersion) == 3);
+
+            File.Copy(brokenZip, packageFile, overwrite: true);
+            var refused = PortableInstaller.Install(folder, updates, packageFile, Describe(brokenZip, newVersion), UpdateChannel.Stable, oldVersion, start: false);
+            var afterRefusal = Snapshot(folder);
+            Check(
+                "a new version that does not start: reported, and the folder is exactly as before",
+                refused is not null && afterRefusal.SequenceEqual(before) && !old.HasExited,
+                $"reported={refused is not null} entriesBefore={before.Count} entriesAfter={afterRefusal.Count} oldStillRunning={!old.HasExited}");
+
+            File.Copy(newZip, packageFile, overwrite: true);
+            var error = PortableInstaller.Install(folder, updates, packageFile, Describe(newZip, newVersion), UpdateChannel.Stable, oldVersion, start: false);
+            Check("unpacked, swapped and probed while the old version is running", error is null && !old.HasExited, $"refused={error is not null}");
+            Check("the program in the folder now answers as the new version", RunProbe(folder, newVersion) == 0 && RunProbe(folder, oldVersion) == 3);
+            Check("the old files are set aside, not deleted, until the new version has started",
+                Directory.GetDirectories(folder, PortableUpdate.WorkFolderPrefix + "*").Length == 1 && File.Exists(Path.Combine(updates, UpdateState.RecordName)));
+
+            var next = StartApp("--after-update");
+            Thread.Sleep(2500);
+            Check("the new version waits while the old one is still there", !next.HasExited && !old.HasExited);
+            // In the app the old version exits by itself at this point.
+            old.Kill();
+            old.WaitForExit(5000);
+            var deadline = Environment.TickCount64 + 25000;
+            bool Cleaned() => Directory.GetDirectories(folder, PortableUpdate.WorkFolderPrefix + "*").Length == 0 && !Directory.EnumerateFiles(updates).Any();
+            while (!Cleaned() && Environment.TickCount64 < deadline) Thread.Sleep(250);
+            Check("the new version started, removed the old files, and left nothing in the updates folder",
+                !next.HasExited && Cleaned(),
+                $"newRunning={!next.HasExited} workFolders={Directory.GetDirectories(folder, PortableUpdate.WorkFolderPrefix + "*").Length} updateFiles={Directory.EnumerateFiles(updates).Count()}");
+
+            var after = Snapshot(folder);
+            var expectedFolder = Path.Combine(root, "expected");
+            ZipFile.ExtractToDirectory(newZip, expectedFolder);
+            var expected = Snapshot(Directory.GetDirectories(expectedFolder).Single());
+            Check("every file of the new package is installed unchanged", expected.All(entry => after.TryGetValue(entry.Key, out var hash) && hash == entry.Value),
+                $"packageEntries={expected.Count}");
+            Check("files and folders that are not Baddel's are exactly as before",
+                new[] { "my-notes.txt", ".baddel-update", ".baddel-update/keep.txt", ".baddel-write-check" }.All(name => after.TryGetValue(name, out var hash) && hash == before[name])
+                && after.Count == expected.Count + 4,
+                $"entries={after.Count}");
+            Check("the settings are untouched", File.ReadAllText(Path.Combine(settings, "settings.json")) == settingsText);
+        }
+        finally
+        {
+            foreach (var process in started)
+            {
+                try
+                {
+                    if (!process.HasExited) process.Kill();
+                    process.WaitForExit(3000);
+                    process.Dispose();
+                }
+                catch (Exception)
+                {
+                }
+            }
+            Thread.Sleep(500);
+            try
+            {
+                Directory.Delete(root, true);
+            }
+            catch (Exception)
+            {
+            }
+        }
+    }
+
+    private static int RunProbe(string folder, string version)
+    {
+        using var process = Process.Start(new ProcessStartInfo(Path.Combine(folder, "Baddel.exe"), "--update-probe " + version) { UseShellExecute = false, CreateNoWindow = true })!;
+        if (!process.WaitForExit(30000))
+        {
+            process.Kill();
+            return -1;
+        }
+        return process.ExitCode;
     }
 
     private static string? SafeText(IEditableField? field)

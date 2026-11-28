@@ -69,16 +69,26 @@ installed without your click and the Installer's password prompt.
 
 ## Interrupted updates
 
-Baddel keeps a small record (`state.json`: a version and a file name) next to
-the download and reads it at every start.
+Baddel keeps a small record (`state.json`) next to the download and reads it
+at every start. Besides the version and the file name it holds what the
+release said the file is, its size and SHA-256, and the channel it was offered
+on, written at the moment the download passed its checks. A waiting package is
+held to that record: it is never trusted for what it happens to contain after
+a restart.
 
 | What happened | At the next start |
 |---|---|
 | The download was cut off | The partial file is deleted |
-| Downloaded and verified, not installed | It is offered again, after being verified again |
-| The waiting package was changed or damaged | It is deleted |
+| Downloaded and verified, not installed | It is offered again, after its size and SHA-256 were compared with the record and its signature and notarization were checked again |
+| The waiting package was changed, damaged, or replaced by another file, even a genuinely signed one | It is deleted |
+| The record has no size and SHA-256, or they are not the file's | It is deleted |
+| The update channel was changed in Settings | It is deleted; the new channel is asked afresh |
 | You closed the Installer without installing | The package is still valid and is offered again |
 | The installation finished | The record and the package are deleted |
+
+Checking a waiting package takes a moment, so it runs in the background, at
+start and again before the Installer opens; the menu and the shortcut keep
+working meanwhile.
 
 The installed app is only ever replaced by the macOS Installer, which writes
 the new app completely or not at all. Settings, clipboard history and custom
@@ -157,23 +167,57 @@ The checks, in this order, in both the Swift and the C# core:
 
 Only then:
 
-- **Windows.** The ZIP is unpacked into a work folder inside Baddel's own
-  folder and its inner `SHA256SUMS.txt` is checked. The old files are moved
-  aside, the new ones moved in, and the new `Baddel.exe` is asked to start and
-  report its version. If it does, it takes over and removes the old files at
-  its start; if it does not, or anything fails on the way, the old files are
-  moved back. A swap that is cut off by a crash or power loss is undone at the
-  next start. No installer runs, nothing is written outside Baddel's folder,
-  and no administrator right is requested. A second opt-in in Settings allows
-  the download, never the installation, to happen in the background.
+- **Windows.** The ZIP is unpacked into a work folder inside Baddel's folder
+  and its inner `SHA256SUMS.txt` is checked. The old files are moved aside,
+  the new ones moved in, the program itself last, and the new `Baddel.exe` is
+  asked to start and report its version. If it does, it takes over and removes
+  the old files at its start; if it does not, or anything fails on the way,
+  the old files are moved back. A swap that is cut off by a crash or power
+  loss is undone at the next start, and undoing can itself be interrupted and
+  repeated. No installer runs and no administrator right is requested. A
+  second opt-in in Settings allows the download, never the installation, to
+  happen in the background.
+
+  Baddel's folder may hold other things; someone may have unpacked Baddel
+  next to their documents. The update is built so that nothing there is
+  touched unless it is provably Baddel's:
+  - A file is replaced or removed only if the `SHA256SUMS.txt` of the
+    installed version lists it and it still has the listed SHA-256. If a file
+    the new version needs to write is in the way and is not such a file (your
+    own `README.txt`, an edited script, a folder of that name), the update
+    stops before it changes anything and says which path it was. Without the
+    installed `SHA256SUMS.txt`, Baddel does not update in place at all.
+  - The work folder gets a random name (`.baddel-update-…`). Its name and a
+    random token are recorded in `%APPDATA%\Baddel\Updates`, and the token is
+    written inside the folder. Only a folder that matches both is ever
+    removed; a folder that merely has such a name is left alone.
+  - Whether the folder is writable is tested with a file of a random name
+    that is created only if nothing has that name and that disappears when it
+    is closed. No existing file is opened or deleted.
+  - Old files that are set aside are never overwritten: a new update is
+    refused until the earlier one is finished or undone.
+  - When the old version is put back, a file is taken out only if it still is
+    the file the update put there.
 - **Linux, `.deb`.** `baddel --update` downloads and verifies the new `.deb`
   and prints the `sudo apt install <file>` command. Baddel never runs the
   package manager and never asks for root: the installed files belong to the
   package.
 - **Linux, `install.sh`.** `baddel --update` unpacks the verified archive,
   checks its inner checksums, copies the installed files aside, and runs the
-  new version's own `install.sh`. If that fails, or the installed program does
-  not report the new version, the copy is put back.
+  new version's own `install.sh`. If that fails, or what is installed
+  afterwards is not the new version, file for file, the copy is put back.
+
+  The copy and the record of what was going on are kept in
+  `~/.local/state/baddel/updates`, which must be a real folder that only you
+  can enter. The copy becomes valid in one step (a rename), is never
+  overwritten, and is removed only after the installation is whole again. If
+  the update is cut off (a closed terminal, a crash, power loss), the next
+  `baddel --update` and the next start of Baddel deal with it first, and that
+  recovery can itself be interrupted and run again: a half-made copy is
+  discarded, a completely installed new version is kept, a version you
+  installed by hand since is left as it is, and otherwise the previous
+  version is put back. A retry never copies a half-updated installation over
+  the copy of the old one.
 - **Linux, run from a folder.** Not replaced; the release page is printed.
 
 `baddel --update` asks before downloading and before installing (`--yes`
