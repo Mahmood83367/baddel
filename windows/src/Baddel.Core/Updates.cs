@@ -159,16 +159,17 @@ public enum ManifestFailure
     NotNewer,
     NoPackageForThisSystem,
     UntrustedLocation,
+    HashMismatch,
 }
 
 public sealed record UpdatePackage(string Platform, string Arch, string MinOS, string Url, string Sha256, long Size);
 
 /// <summary>
-/// A signed description of one release, the basis for installing an update.
-/// Nothing installs updates yet. This type exists so that the checks an installer
-/// must make are written and tested first: a manifest is only accepted with a
-/// valid signature from a key compiled into the app, and a package only from the
-/// official release assets with a matching SHA-256.
+/// A signed description of one release, the basis for installing an update on
+/// Windows and Linux (see <see cref="UpdateOffer"/> and <see cref="UpdateFlow"/>).
+/// A manifest is only accepted with a valid signature from a key compiled into
+/// the app, and a package only from the official release assets with a matching
+/// SHA-256.
 /// </summary>
 public sealed class UpdateManifest
 {
@@ -277,10 +278,10 @@ public sealed class UpdateManifest
 }
 
 /// <summary>
-/// Asks GitHub which releases of Baddel exist. This is the only network request
-/// the apps can make, and it happens only when the user asks for it or has turned
-/// on the daily check. It is one anonymous GET of the public release list and
-/// sends nothing about the user or their text. Nothing is downloaded or installed.
+/// Asks GitHub which releases of Baddel exist, when the user asks for it or has
+/// turned on the daily check. It is one anonymous GET of the public release list
+/// and sends nothing about the user or their text. Downloading an update is a
+/// separate step: see <see cref="UpdateFlow"/>.
 /// </summary>
 public static class UpdateChecker
 {

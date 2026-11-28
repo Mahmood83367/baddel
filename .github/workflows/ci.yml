@@ -29,6 +29,10 @@ jobs:
         run: tools/test-check-version.sh
       - name: VERSION is not lower than any published version
         run: tools/check-version.sh
+      # Writes, signs and verifies an update manifest with a key that is made
+      # for this run and deleted again.
+      - name: Update manifest tool
+        run: tools/test-update-manifest.sh
 
   # Strict check when a release is tagged: the tag must be v<VERSION>, and that
   # version must be published from exactly this commit. Reusing a published
@@ -55,6 +59,15 @@ jobs:
       - name: Test
         run: swift test
         working-directory: macos
+      # The updater's package checks, against the published notarized installer of
+      # 0.2.2 and changed copies of it. Nothing is installed or opened.
+      - name: Updater accepts only the genuine notarized installer
+        run: |
+          mkdir -p "$RUNNER_TEMP/pkg"
+          curl -fsSL -o "$RUNNER_TEMP/pkg/Baddel-0.2.2-macos-universal.pkg" \
+            https://github.com/Mahmood83367/baddel/releases/download/v0.2.2/Baddel-0.2.2-macos-universal.pkg
+          echo "e2c87295598d708972f1d4895e2f511c2cdf0ffee771f39a33a78d46919ac9cd  $RUNNER_TEMP/pkg/Baddel-0.2.2-macos-universal.pkg" | shasum -a 256 -c
+          macos/scripts/update-verify-check.sh "$RUNNER_TEMP/pkg/Baddel-0.2.2-macos-universal.pkg" 0.2.2
       - name: Package (universal, ad-hoc signed)
         run: ./scripts/package-release.sh
         working-directory: macos

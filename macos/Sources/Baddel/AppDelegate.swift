@@ -23,7 +23,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let accessItem = NSMenuItem(title: "", action: #selector(showPermission), keyEquivalent: "")
     private let undoItem = NSMenuItem(title: "Undo Last Correction", action: #selector(undoLast), keyEquivalent: "")
     private let updateItem = NSMenuItem(title: "Check for Updates…", action: #selector(checkForUpdates), keyEquivalent: "")
-    private var availableUpdatePage: String?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let store: LayoutStore
@@ -59,6 +58,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         PreferencesWindowController.customLayouts = store.layouts.values.filter { $0.id.hasPrefix(LayoutStore.customPrefix) }
         buildMenu()
         if !AccessibilityPermission.isGranted { showPermission() }
+        refreshPendingUpdate()
         checkAutomaticallyIfDue()
         Timer.scheduledTimer(withTimeInterval: 60 * 60, repeats: true) { [weak self] _ in self?.checkAutomaticallyIfDue() }
     }
@@ -157,62 +157,143 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // Updates ---------------------------------------------------------------
 
-    /// Manual check: asks GitHub for the release list and reports the result.
-    /// Nothing is downloaded or installed; the release page opens in the browser.
+    /// Manual check: asks GitHub for the release list. A newer release can be
+    /// installed from here when its installer package is published; otherwise
+    /// its release page is offered. Nothing is installed without being asked.
     @objc private func checkForUpdates() {
-        if let page = availableUpdatePage, let url = URL(string: page) {
-            NSWorkspace.shared.open(url)
+        if let ready = readyUpdate {
+            presentUpdate(ready.package, verified: ready.file)
             return
         }
         let channel = settings.updateChannel
-        UpdateChecker.check(current: AppInfo.version, channel: channel) { [weak self] outcome in
+        UpdateChecker.offer(current: AppInfo.version, channel: channel) { [weak self] offer in
             guard let self else { return }
+            self.noteOffer(offer)
             let alert = NSAlert()
-            switch outcome {
-            case .failed:
+            var install: UpdatePackage?
+            var page: String?
+            switch offer {
+            case nil:
                 alert.messageText = "Couldn't check for updates"
                 alert.informativeText = "The release list could not be read. Check your connection and try again."
-            case .result(let result):
-                self.noteUpdate(result)
-                if result.updateAvailable, let latest = result.latest {
-                    alert.messageText = "Baddel \(latest) is available"
-                    alert.informativeText = "You have \(result.current). Baddel does not install updates itself: "
-                        + "open the release page to download it and check its SHA-256."
-                    alert.addButton(withTitle: "Open Release Page")
-                    alert.addButton(withTitle: "Later")
-                } else if let latest = result.latest {
+            case .installable(let package):
+                install = package
+                page = package.releasePage
+                alert.messageText = "Baddel \(package.version) is available"
+                alert.informativeText = "You have \(AppInfo.version). Baddel can download the installer, check that it is signed by its "
+                    + "publisher and notarized by Apple, and hand it to the macOS Installer."
+                alert.addButton(withTitle: "Install Update")
+                alert.addButton(withTitle: "Release Notes")
+                alert.addButton(withTitle: "Later")
+            case .manualOnly(let version, let releasePage, let reason):
+                page = releasePage
+                alert.messageText = "Baddel \(version) is available"
+                alert.informativeText = "You have \(AppInfo.version). This release cannot be installed from inside Baddel "
+                    + "(\(reason)). Open the release page to download it and check its SHA-256."
+                alert.addButton(withTitle: "Open Release Page")
+                alert.addButton(withTitle: "Later")
+            case .upToDate(let latest):
+                if let latest {
                     alert.messageText = "Baddel is up to date"
-                    alert.informativeText = "You have \(result.current). The newest \(channel == .stable ? "stable release" : "release") is \(latest)."
+                    alert.informativeText = "You have \(AppInfo.version). The newest \(channel == .stable ? "stable release" : "release") is \(latest)."
                 } else {
                     alert.messageText = "No \(channel == .stable ? "stable release" : "release") yet"
-                    alert.informativeText = "You have \(result.current). To hear about previews, choose "
+                    alert.informativeText = "You have \(AppInfo.version). To hear about previews, choose "
                         + "\"Stable releases and previews\" in Settings."
                 }
             }
             NSApp.activate(ignoringOtherApps: true)
-            if alert.runModal() == .alertFirstButtonReturn, case .result(let result) = outcome, result.updateAvailable,
-               let page = result.releasePage, let url = URL(string: page) {
+            let answer = alert.runModal()
+            if let install, answer == .alertFirstButtonReturn {
+                self.presentUpdate(install, verified: nil)
+            } else if let page, let url = URL(string: page),
+                      (install == nil && answer == .alertFirstButtonReturn) || (install != nil && answer == .alertSecondButtonReturn) {
                 NSWorkspace.shared.open(url)
             }
         }
     }
 
-    private func noteUpdate(_ result: UpdateCheckResult) {
-        availableUpdatePage = result.updateAvailable ? result.releasePage : nil
-        updateItem.title = result.updateAvailable && result.latest != nil
-            ? "Baddel \(result.latest!) is available — open release page"
-            : "Check for Updates…"
+    private var updateWindow: UpdateWindowController?
+    /// A package that is already downloaded and verified, waiting to be installed.
+    private var readyUpdate: (package: UpdatePackage, file: URL)?
+
+    private func presentUpdate(_ package: UpdatePackage, verified file: URL?) {
+        updateWindow?.close()
+        let window = UpdateWindowController(package: package, alreadyVerified: file)
+        window.onClose = { [weak self] in
+            self?.updateWindow = nil
+            self?.refreshPendingUpdate()
+        }
+        updateWindow = window
+        window.present()
     }
 
-    /// The opt-in daily check. It only changes the menu item; it shows no window.
+    private func noteOffer(_ offer: UpdateOffer?) {
+        guard readyUpdate == nil else { return }
+        switch offer {
+        case .installable(let package): updateItem.title = "Install Baddel \(package.version)…"
+        case .manualOnly(let version, _, _): updateItem.title = "Baddel \(version) is available…"
+        default: updateItem.title = "Check for Updates…"
+        }
+    }
+
+    /// At start, and after the update window closes: finish, offer again or
+    /// clean up whatever an earlier update left behind.
+    private func refreshPendingUpdate() {
+        readyUpdate = nil
+        switch MacUpdater.resolvePending(runningVersion: AppInfo.version) {
+        case .completed(let version):
+            updateItem.title = "Check for Updates…"
+            justUpdatedTo = version
+        case .resumable(let state):
+            let file = MacUpdater.directory.appendingPathComponent(state.fileName)
+            let package = UpdatePackage(
+                kind: .macosInstaller, version: state.version, fileName: state.fileName,
+                url: UpdateCheck.officialReleasePrefix + "download/v\(state.version)/\(state.fileName)",
+                size: (UpdateFile.sha256(of: file)?.size) ?? 0, sha256: UpdateFile.sha256(of: file)?.hex ?? "",
+                releasePage: UpdateCheck.officialReleasePrefix + "tag/v\(state.version)")
+            readyUpdate = (package, file)
+            updateItem.title = "Install Baddel \(state.version)…"
+        case .nothing, .discarded:
+            break
+        }
+    }
+
+    /// Set when this start is the first one after an update.
+    private(set) var justUpdatedTo: String?
+
+    /// The opt-in daily check. It only changes the menu item; it shows no
+    /// window. With "download updates automatically" also on, a newer installer
+    /// is downloaded and verified in the background, and then waits to be
+    /// installed: installing always asks first.
     private func checkAutomaticallyIfDue() {
         guard settings.checksForUpdatesAutomatically else { return }
         if let last = settings.lastAutomaticUpdateCheck, Date().timeIntervalSince(last) < 24 * 60 * 60 { return }
         settings.lastAutomaticUpdateCheck = Date()
-        UpdateChecker.check(current: AppInfo.version, channel: settings.updateChannel) { [weak self] outcome in
-            if case .result(let result) = outcome { self?.noteUpdate(result) }
+        UpdateChecker.offer(current: AppInfo.version, channel: settings.updateChannel) { [weak self] offer in
+            guard let self else { return }
+            self.noteOffer(offer)
+            guard self.settings.downloadsUpdatesAutomatically, self.readyUpdate == nil, self.updateWindow == nil,
+                  case .installable(let package) = offer else { return }
+            let download = MacUpdater.Download(package, progress: { _ in }, completion: { [weak self] result in
+                self?.backgroundDownload = nil
+                guard case .success(let file) = result else { return }
+                DispatchQueue.global(qos: .utility).async {
+                    guard case .success = MacUpdater.verify(file, version: package.version, package: package) else {
+                        try? FileManager.default.removeItem(at: file)
+                        return
+                    }
+                    try? UpdateState(version: package.version, fileName: file.lastPathComponent, stage: .verified, from: AppInfo.version)
+                        .save(to: MacUpdater.directory)
+                    DispatchQueue.main.async { self?.refreshPendingUpdate() }
+                }
+            })
+            self.backgroundDownload = download
+            download.start()
         }
     }
+
+    private var backgroundDownload: MacUpdater.Download?
 
     /// The standard About panel, with the copyright and license notice.
     @objc private func showAbout() {

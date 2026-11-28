@@ -206,6 +206,14 @@ final class Settings {
         set { defaults.set(newValue, forKey: "checksForUpdatesAutomatically") }
     }
 
+    /// Off by default, and only meaningful with the daily check on. When on, a
+    /// newer installer is downloaded and verified in the background. Installing
+    /// it always asks first.
+    var downloadsUpdatesAutomatically: Bool {
+        get { defaults.bool(forKey: "downloadsUpdatesAutomatically") }
+        set { defaults.set(newValue, forKey: "downloadsUpdatesAutomatically") }
+    }
+
     var lastAutomaticUpdateCheck: Date? {
         get { defaults.object(forKey: "lastAutomaticUpdateCheck") as? Date }
         set { defaults.set(newValue, forKey: "lastAutomaticUpdateCheck") }

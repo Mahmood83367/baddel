@@ -71,12 +71,37 @@ internal static class Program
                 ? "updateCheck=failed"
                 : $"channel={result.Channel} current={result.Current} latest={result.Latest ?? "none"} updateAvailable={result.UpdateAvailable} page={result.ReleasePage ?? "-"}";
             line += $" automaticInstallationPossible={UpdateManifest.AutomaticInstallationPossible}";
+            using var transport = new HttpUpdateTransport(Version);
+            var offer = WindowsUpdater.Flow(transport).OfferAsync(channel, UpdatePackageKind.WindowsPortable).GetAwaiter().GetResult();
+            line += offer is null
+                ? " offer=failed"
+                : $" offer={offer.Kind} reason={offer.Reason ?? "-"} inPlace={(WindowsUpdater.WhyNotInPlace() is null ? "possible" : "no")}";
             var outIndex = Array.IndexOf(args, "--out");
             if (outIndex >= 0 && outIndex + 1 < args.Length) System.IO.File.WriteAllText(args[outIndex + 1], line + Environment.NewLine);
             return result is null ? 1 : 0;
         }
 
+        // `Baddel.exe --update-probe VERSION` is how the version being replaced asks a
+        // freshly installed one whether it starts and is the expected version.
+        var probeIndex = Array.IndexOf(args, "--update-probe");
+        if (probeIndex >= 0)
+        {
+            return probeIndex + 1 < args.Length && args[probeIndex + 1] == Version && EmbeddedLayouts.Load().Layouts.Count >= 4 ? 0 : 3;
+        }
+
         using var mutex = new Mutex(true, @"Local\Baddel.SingleInstance", out var first);
+        if (!first && Array.IndexOf(args, "--after-update") >= 0)
+        {
+            // Started by the version it replaces, which is on its way out.
+            try
+            {
+                first = mutex.WaitOne(TimeSpan.FromSeconds(20));
+            }
+            catch (AbandonedMutexException)
+            {
+                first = true;
+            }
+        }
         if (!first) return 0;
 
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
