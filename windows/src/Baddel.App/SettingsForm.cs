@@ -23,7 +23,8 @@ internal sealed class SettingsForm : Form
     private readonly CheckBox switchLayout = new() { Text = "Switch the keyboard layout after a correction", AutoSize = true };
     private readonly CheckBox pasteFallback = new() { Text = "Paste fallback for controls that refuse direct edits (experimental)", AutoSize = true };
     private readonly ComboBox channelBox = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 260 };
-    private readonly CheckBox autoCheck = new() { Text = "Check for updates once a day (never downloads or installs)", AutoSize = true };
+    private readonly CheckBox autoCheck = new() { Text = "Check for updates once a day", AutoSize = true };
+    private readonly CheckBox autoDownload = new() { Text = "Download a verified update in the background (asks before installing)", AutoSize = true };
     private readonly AppSettings working;
     private HotKey activeHotKey;
 
@@ -72,7 +73,10 @@ internal sealed class SettingsForm : Form
         channelBox.SelectedIndex = working.Channel == UpdateChannel.Preview ? 1 : 0;
         autoCheck.Checked = working.CheckForUpdatesAutomatically;
         channelBox.SelectedIndexChanged += (_, _) => Apply();
+        autoDownload.Checked = working.DownloadUpdatesAutomatically;
+        autoDownload.Enabled = autoCheck.Checked;
         autoCheck.CheckedChanged += (_, _) => Apply();
+        autoDownload.CheckedChanged += (_, _) => Apply();
         arabicBox.SelectedIndexChanged += (_, _) => Apply();
         interval.ValueChanged += (_, _) => Apply();
         switchLayout.CheckedChanged += (_, _) => Apply();
@@ -101,6 +105,7 @@ internal sealed class SettingsForm : Form
         });
         Row("Updates:", channelBox);
         Row(string.Empty, autoCheck);
+        Row(string.Empty, autoDownload);
         Controls.Add(table);
     }
 
@@ -152,6 +157,8 @@ internal sealed class SettingsForm : Form
         working.PasteFallback = pasteFallback.Checked;
         working.UpdateChannel = channelBox.SelectedIndex == 1 ? "preview" : "stable";
         working.CheckForUpdatesAutomatically = autoCheck.Checked;
+        autoDownload.Enabled = autoCheck.Checked;
+        working.DownloadUpdatesAutomatically = autoDownload.Checked;
         Applied?.Invoke(AppSettings.Parse(working.Serialize()));
     }
 }

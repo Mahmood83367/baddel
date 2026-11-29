@@ -12,7 +12,11 @@ internal sealed class TrayContext : ApplicationContext
     private readonly LayoutStore store = EmbeddedLayouts.LoadWithCustom(AppSettings.CustomLayoutsDirectory);
     private readonly ToolStripMenuItem updateItem = new("Check for updates…");
     private readonly System.Windows.Forms.Timer updateTimer = new() { Interval = 60 * 60 * 1000 };
-    private string? availableUpdatePage;
+    // After an update, the version that was replaced may still be closing; its files
+    // can be removed only once it has gone. Tried again every second for a while.
+    private readonly System.Windows.Forms.Timer leftoversTimer = new() { Interval = 1000 };
+    private int leftoversAttempts;
+    private bool updateBusy;
     private readonly HotKeyListener hotKeys = new();
     private readonly StaWorker worker = new();
     private readonly FocusProvider focus = new();
@@ -66,6 +70,7 @@ internal sealed class TrayContext : ApplicationContext
         RefreshMenu();
         updateTimer.Tick += (_, _) => CheckAutomaticallyIfDue();
         updateTimer.Start();
+        ResolvePendingUpdate();
         CheckAutomaticallyIfDue();
         if (!hotKeys.IsRegistered)
         {
@@ -268,55 +273,160 @@ internal sealed class TrayContext : ApplicationContext
     // Updates ----------------------------------------------------------------
 
     /// <summary>
-    /// Manual check: asks GitHub for the release list and reports the result.
-    /// Nothing is downloaded or installed; the release page opens in the browser.
+    /// Finishes or undoes an update that was in progress when Baddel last closed,
+    /// and says so. See <see cref="PortableUpdate.AtStart"/>.
+    /// </summary>
+    private void ResolvePendingUpdate()
+    {
+        if (WindowsUpdater.InstallFolder is not { } folder) return;
+        var waiting = UpdateState.Load(WindowsUpdater.Directory)?.Version;
+        switch (PortableUpdate.AtStart(folder, WindowsUpdater.Directory, Program.Version, settings.Channel, UpdatePackageKind.WindowsPortable))
+        {
+            case PortableStart.Finished:
+                icon.ShowBalloonTip(6000, "Baddel", $"Baddel was updated to {Program.Version}.", ToolTipIcon.Info);
+                if (PortableUpdate.OwnedWorkFolder(folder, WindowsUpdater.Directory) is not null) RemoveLeftoversSoon(folder);
+                break;
+            case PortableStart.RolledBack:
+                icon.ShowBalloonTip(
+                    8000, "Baddel", "An update was interrupted. The previous version was put back; nothing else changed.", ToolTipIcon.Warning);
+                break;
+            case PortableStart.ReadyToInstall when waiting is not null:
+                updateItem.Text = $"Install Baddel {waiting}…";
+                break;
+        }
+    }
+
+    /// <summary>
+    /// Removes the old files of an update that has finished, once the version that
+    /// was replaced has gone. Only a work folder this updater can prove is its own,
+    /// and marked finished, is touched (<see cref="PortableUpdate.RemoveFinishedLeftovers"/>);
+    /// after 30 tries the next start finishes it.
+    /// </summary>
+    private void RemoveLeftoversSoon(string folder)
+    {
+        leftoversTimer.Tick += (_, _) =>
+        {
+            leftoversAttempts++;
+            if (PortableUpdate.RemoveFinishedLeftovers(folder, WindowsUpdater.Directory) || leftoversAttempts >= 30) leftoversTimer.Stop();
+        };
+        leftoversTimer.Start();
+    }
+
+    /// <summary>
+    /// The menu item: looks for a newer release and, if this installation can take
+    /// it, offers to download and install it. Each step asks first.
     /// </summary>
     private async void CheckForUpdates()
     {
-        if (availableUpdatePage is not null)
+        if (updateBusy) return;
+        updateBusy = true;
+        try
         {
-            OpenPage(availableUpdatePage);
-            return;
+            await RunUpdate();
         }
+        catch (Exception)
+        {
+            MessageBox.Show("The update could not be completed. Nothing was changed.", "Baddel", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+        finally
+        {
+            updateBusy = false;
+        }
+    }
+
+    private async System.Threading.Tasks.Task RunUpdate()
+    {
         var channel = settings.Channel;
-        var result = await UpdateChecker.CheckAsync(Program.Version, channel);
-        if (result is null)
+        using var transport = new HttpUpdateTransport(Program.Version);
+        var flow = WindowsUpdater.Flow(transport);
+        var offer = await flow.OfferAsync(channel, UpdatePackageKind.WindowsPortable);
+        if (offer is null)
         {
             MessageBox.Show("The release list could not be read. Check your connection and try again.", "Baddel", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
-        NoteUpdate(result);
+        NoteOffer(offer);
         var kind = channel == UpdateChannel.Stable ? "stable release" : "release";
-        if (result.UpdateAvailable && result.ReleasePage is not null)
-        {
-            var open = MessageBox.Show(
-                $"Baddel {result.Latest} is available. You have {result.Current}.\n\n"
-                + "Baddel does not install updates itself. Open the release page to download it and check its SHA-256?",
-                "Baddel", MessageBoxButtons.YesNo, MessageBoxIcon.Information);
-            if (open == DialogResult.Yes) OpenPage(result.ReleasePage);
-        }
-        else if (result.Latest is not null)
-        {
-            MessageBox.Show($"Baddel is up to date. You have {result.Current}; the newest {kind} is {result.Latest}.", "Baddel");
-        }
-        else
+        if (offer.Kind == UpdateOfferKind.UpToDate)
         {
             MessageBox.Show(
-                $"There is no {kind} yet. You have {result.Current}.\n\nTo hear about previews, choose \"Stable releases and previews\" in Settings.",
+                offer.Latest is not null
+                    ? $"Baddel is up to date. You have {Program.Version}; the newest {kind} is {offer.Latest}."
+                    : $"There is no {kind} yet. You have {Program.Version}.\n\nTo hear about previews, choose \"Stable releases and previews\" in Settings.",
                 "Baddel");
+            return;
         }
+
+        var obstacle = offer.Kind == UpdateOfferKind.ManualOnly ? UpdateOffer.Describe(offer.Reason) : WindowsUpdater.WhyNotInPlace();
+        if (obstacle is not null || offer.Package is not { } package)
+        {
+            var open = MessageBox.Show(
+                $"Baddel {offer.Latest} is available. You have {Program.Version}.\n\n{obstacle}\n\n"
+                + "Open the release page to download it and check its SHA-256?",
+                "Baddel", MessageBoxButtons.YesNo, MessageBoxIcon.Information);
+            if (open == DialogResult.Yes && offer.ReleasePage is not null) OpenPage(offer.ReleasePage);
+            return;
+        }
+
+        var download = MessageBox.Show(
+            $"Baddel {package.Version} is available. You have {Program.Version}.\n\n"
+            + "Download it now? Baddel checks the download against the signed update manifest and asks again before installing.\n\n"
+            + "Yes: download it.   No: open the release page instead.",
+            "Baddel", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Information);
+        if (download == DialogResult.No) OpenPage(package.ReleasePage);
+        if (download != DialogResult.Yes) return;
+
+        PreparedUpdate prepared;
+        using (var progress = new UpdateProgressForm(package.Version))
+        {
+            progress.Show();
+            prepared = await flow.PrepareAsync(package, channel, WindowsUpdater.Arch, WindowsUpdater.OsVersion, progress.Reporter, progress.Cancellation);
+            progress.Finish();
+        }
+        if (prepared.Failure is { } failure)
+        {
+            if (failure != UpdateFailure.Cancelled)
+            {
+                MessageBox.Show(WindowsUpdater.Describe(prepared) + "\n\nNothing was installed.", "Baddel", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+            return;
+        }
+        updateItem.Text = $"Install Baddel {package.Version}…";
+
+        var install = MessageBox.Show(
+            $"Baddel {package.Version} is downloaded and verified.\n\nInstall it now? Baddel closes, replaces its files in\n"
+            + $"{WindowsUpdater.InstallFolder}\nand opens again. Your settings are kept, and the current version is kept until the new one has started.",
+            "Baddel", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+        if (install != DialogResult.Yes) return;
+
+        var error = await System.Threading.Tasks.Task.Run(() => WindowsUpdater.Install(prepared.File!, package, channel));
+        if (error is null)
+        {
+            // The new version is starting and waits for this one to leave.
+            ExitThread();
+            return;
+        }
+        MessageBox.Show(error, "Baddel", MessageBoxButtons.OK, MessageBoxIcon.Warning);
     }
 
-    private void NoteUpdate(UpdateCheckResult result)
+    private void NoteOffer(UpdateOfferResult offer)
     {
-        availableUpdatePage = result.UpdateAvailable ? result.ReleasePage : null;
-        updateItem.Text = availableUpdatePage is not null ? $"Baddel {result.Latest} is available — open release page" : "Check for updates…";
+        updateItem.Text = offer.Kind switch
+        {
+            UpdateOfferKind.Installable => $"Install Baddel {offer.Latest}…",
+            UpdateOfferKind.ManualOnly => $"Baddel {offer.Latest} is available…",
+            _ => "Check for updates…",
+        };
     }
 
-    /// <summary>The opt-in daily check. It only changes the menu item; it shows no window.</summary>
+    /// <summary>
+    /// The opt-in daily check. It shows no window. With the second opt-in it also
+    /// downloads and verifies an update this installation can take; installing
+    /// still waits for the menu item.
+    /// </summary>
     private async void CheckAutomaticallyIfDue()
     {
-        if (!settings.CheckForUpdatesAutomatically) return;
+        if (!settings.CheckForUpdatesAutomatically || updateBusy) return;
         if (settings.LastAutomaticUpdateCheckUtc is { } last && DateTime.UtcNow - last < TimeSpan.FromHours(24)) return;
         settings.LastAutomaticUpdateCheckUtc = DateTime.UtcNow;
         try
@@ -326,7 +436,29 @@ internal sealed class TrayContext : ApplicationContext
         catch (Exception)
         {
         }
-        if (await UpdateChecker.CheckAsync(Program.Version, settings.Channel) is { } result) NoteUpdate(result);
+        updateBusy = true;
+        try
+        {
+            using var transport = new HttpUpdateTransport(Program.Version);
+            var flow = WindowsUpdater.Flow(transport);
+            if (await flow.OfferAsync(settings.Channel, UpdatePackageKind.WindowsPortable) is not { } offer) return;
+            NoteOffer(offer);
+            if (offer.Package is not { } package || !settings.DownloadUpdatesAutomatically || WindowsUpdater.WhyNotInPlace() is not null) return;
+            var prepared = await flow.PrepareAsync(package, settings.Channel, WindowsUpdater.Arch, WindowsUpdater.OsVersion);
+            if (prepared.Failure is null)
+            {
+                icon.ShowBalloonTip(
+                    6000, "Baddel", $"Baddel {package.Version} is downloaded and verified. Choose \"Install Baddel {package.Version}…\" in the menu to install it.",
+                    ToolTipIcon.Info);
+            }
+        }
+        catch (Exception)
+        {
+        }
+        finally
+        {
+            updateBusy = false;
+        }
     }
 
     /// <summary>Opens an official release page in the default browser; anything else is ignored.</summary>
@@ -355,8 +487,15 @@ internal sealed class TrayContext : ApplicationContext
         settingsForm.Applied += updated =>
         {
             updated.LastAutomaticUpdateCheckUtc = settings.LastAutomaticUpdateCheckUtc;
+            var channelChanged = updated.Channel != settings.Channel;
             settings = updated;
             settings.Save();
+            if (channelChanged && !updateBusy)
+            {
+                // A package downloaded for one channel is not offered on another.
+                UpdateState.Resolve(WindowsUpdater.Directory, Program.Version, settings.Channel, UpdatePackageKind.WindowsPortable, (_, _) => true);
+                updateItem.Text = "Check for updates…";
+            }
             CheckAutomaticallyIfDue();
             detector = new DoublePressDetector(settings.ClampedDoublePressMs);
             timer.Stop();
@@ -381,6 +520,7 @@ internal sealed class TrayContext : ApplicationContext
             icon.Dispose();
             timer.Dispose();
             updateTimer.Dispose();
+            leftoversTimer.Dispose();
             hotKeys.Dispose();
             worker.Dispose();
             dispatcher.Dispose();

@@ -89,9 +89,16 @@ public sealed class AppSettings
 
     /// <summary>
     /// Off by default. When on, Baddel asks GitHub for the release list once a day
-    /// and mentions a newer version. It never downloads or installs.
+    /// and mentions a newer version.
     /// </summary>
     public bool CheckForUpdatesAutomatically { get; set; }
+
+    /// <summary>
+    /// Off by default. When on together with the daily check, an update that passes
+    /// every check is downloaded in the background. It is installed only when the
+    /// user says so.
+    /// </summary>
+    public bool DownloadUpdatesAutomatically { get; set; }
 
     public DateTime? LastAutomaticUpdateCheckUtc { get; set; }
 

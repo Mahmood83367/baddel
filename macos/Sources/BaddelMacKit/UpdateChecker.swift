@@ -32,3 +32,28 @@ public enum UpdateChecker {
         }.resume()
     }
 }
+
+extension UpdateChecker {
+    /// The same anonymous request as `check`, answered as what can be done
+    /// about a newer release: install it from the app, or open its page.
+    public static func offer(current: String, channel: UpdateChannel, completion: @escaping (UpdateOffer?) -> Void) {
+        guard let url = URL(string: UpdateCheck.releasesAPI) else { return completion(nil) }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        request.setValue("Baddel/\(current)", forHTTPHeaderField: "User-Agent")
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpCookieStorage = nil
+        configuration.httpShouldSetCookies = false
+        URLSession(configuration: configuration).dataTask(with: request) { data, response, _ in
+            var offer: UpdateOffer?
+            if let data, (response as? HTTPURLResponse)?.statusCode == 200, data.count < 4 * 1024 * 1024 {
+                // macOS installs the notarized installer package; its publisher is
+                // checked by the system, so no update manifest is involved.
+                offer = UpdateOffer.evaluate(
+                    releasesJSON: data, current: current, channel: channel, kind: .macosInstaller,
+                    canVerifyManifests: UpdateManifest.automaticInstallationPossible)
+            }
+            DispatchQueue.main.async { completion(offer) }
+        }.resume()
+    }
+}

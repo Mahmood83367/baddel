@@ -52,6 +52,162 @@ if let index = CommandLine.arguments.firstIndex(of: "--check-updates") {
     exit(finished ? 0 : 1)
 }
 
+// Update commands, for checks and for looking at what the app would do. None
+// of them installs anything, and only --update-handoff opens the Installer.
+//   Baddel --update-offer [stable|preview] [--as-version V]
+//       what "Check for Updates" would offer a Baddel of version V
+//   Baddel --update-fetch [stable|preview] [--as-version V]
+//       downloads that offer into the updates folder and runs every check on it
+//   Baddel --update-verify FILE VERSION
+//       runs the package checks on a file already on disk
+//   Baddel --update-pending
+//       what a start would make of the updates folder
+//   Baddel --update-responsiveness
+//       runs the start-up recovery and the hand-off (without opening the
+//       Installer) the way the app does, and reports the longest time the main
+//       thread was kept from running while they worked
+//   Baddel --update-handoff [--as-version V]
+//       for a practical check: takes the package --update-fetch left ready,
+//       checks it again and opens it in the macOS Installer exactly as Install
+//       Now does, starts the watcher that reopens Baddel from Applications when
+//       the Installer quits, and exits. Nothing is installed unless a person
+//       goes through the Installer and enters an administrator password.
+if CommandLine.arguments.contains("--update-handoff") {
+    let rest = CommandLine.arguments
+    func value(after flag: String) -> String? { rest.firstIndex(of: flag).flatMap { rest.indices.contains($0 + 1) ? rest[$0 + 1] : nil } }
+    let version = value(after: "--as-version") ?? "0.0.1"
+    guard case .resumable(let state) = MacUpdater.resolvePending(runningVersion: version, channel: .stable),
+          let package = state.package(kind: .macosInstaller) else {
+        print("handOff=nothingReady")
+        exit(1)
+    }
+    var finished = false
+    var opened = false
+    MacUpdater.handOffInBackground(
+        MacUpdater.directory.appendingPathComponent(state.fileName), package: package, runningVersion: version, channel: .stable
+    ) { result in
+        switch result {
+        case .success:
+            MacUpdater.reopenAfterInstaller()
+            opened = true
+            print("handOff=opened version=\(package.version) file=\(package.fileName)")
+        case .failure(let failure):
+            print("handOff=refused:\(failure.rawValue)")
+        }
+        finished = true
+    }
+    let deadline = Date().addingTimeInterval(120)
+    while !finished, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+    exit(opened ? 0 : 1)
+}
+
+if CommandLine.arguments.contains("--update-responsiveness") {
+    let rest = CommandLine.arguments
+    func value(after flag: String) -> String? { rest.firstIndex(of: flag).flatMap { rest.indices.contains($0 + 1) ? rest[$0 + 1] : nil } }
+    let version = value(after: "--as-version") ?? "0.0.1"
+    var longest = 0.0
+    var last = Date()
+    let beat = Timer(timeInterval: 0.005, repeats: true) { _ in
+        longest = max(longest, Date().timeIntervalSince(last))
+        last = Date()
+    }
+    RunLoop.main.add(beat, forMode: .common)
+    var finished = false
+    let started = Date()
+    MacUpdater.resolvePendingInBackground(runningVersion: version, channel: .stable) { resolution in
+        let recovery = Date().timeIntervalSince(started)
+        guard case .resumable(let state) = resolution, let package = state.package(kind: .macosInstaller) else {
+            print("recovery=\(resolution) nothingToHandOff")
+            finished = true
+            return
+        }
+        let handOffStarted = Date()
+        let file = MacUpdater.directory.appendingPathComponent(state.fileName)
+        MacUpdater.handOffInBackground(file, package: package, runningVersion: version, channel: .stable, open: { _ in true }) { result in
+            let outcome: String
+            switch result {
+            case .success: outcome = "ready"
+            case .failure(let failure): outcome = "refused:\(failure.rawValue)"
+            }
+            print(String(
+                format: "recovery=resumable recoverySeconds=%.2f handOff=%@ handOffSeconds=%.2f longestMainThreadStallMs=%.0f",
+                recovery, outcome, Date().timeIntervalSince(handOffStarted), longest * 1000))
+            finished = true
+        }
+    }
+    let deadline = Date().addingTimeInterval(120)
+    while !finished, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.002)) }
+    exit(finished ? 0 : 1)
+}
+
+if let index = CommandLine.arguments.firstIndex(where: { ["--update-offer", "--update-fetch", "--update-verify", "--update-pending"].contains($0) }) {
+    let arguments = CommandLine.arguments
+    let command = arguments[index]
+    let rest = Array(arguments.dropFirst(index + 1))
+    func value(after flag: String) -> String? { rest.firstIndex(of: flag).flatMap { rest.indices.contains($0 + 1) ? rest[$0 + 1] : nil } }
+    let version = value(after: "--as-version") ?? (AppInfo.version == "development build" ? "0.0.0" : AppInfo.version)
+    let channel = rest.first.flatMap(UpdateChannel.init(rawValue:)) ?? .stable
+    func describe(_ offer: UpdateOffer?) {
+        switch offer {
+        case nil: print("offer=failed")
+        case .upToDate(let latest): print("offer=upToDate current=\(version) latest=\(latest ?? "none")")
+        case .manualOnly(let latest, let page, let reason): print("offer=manualOnly current=\(version) latest=\(latest) reason=\(reason) page=\(page)")
+        case .installable(let p): print("offer=installable current=\(version) latest=\(p.version) file=\(p.fileName) size=\(p.size) sha256=\(p.sha256) url=\(p.url)")
+        }
+    }
+    switch command {
+    case "--update-verify":
+        guard rest.count >= 2 else { print("usage: --update-verify FILE VERSION"); exit(2) }
+        switch MacUpdater.verify(URL(fileURLWithPath: rest[0]), version: rest[1]) {
+        case .success: print("verify=accepted"); exit(0)
+        case .failure(let failure): print("verify=refused reason=\(failure.rawValue)"); exit(1)
+        }
+    case "--update-pending":
+        // `--channel stable|preview` stands for the channel selected in Settings.
+        let selected = value(after: "--channel").flatMap(UpdateChannel.init(rawValue:)) ?? .stable
+        print("pending=\(MacUpdater.resolvePending(runningVersion: version, channel: selected))")
+        exit(0)
+    default:
+        var finished = false
+        var status: Int32 = 1
+        UpdateChecker.offer(current: version, channel: channel) { offer in
+            describe(offer)
+            guard command == "--update-fetch", case .installable(let package) = offer else {
+                status = offer == nil ? 1 : 0
+                finished = true
+                return
+            }
+            var last = -1
+            let download = MacUpdater.Download(package, progress: { fraction in
+                let step = Int(fraction * 4)
+                if step != last { last = step; print("download=\(step * 25)%") }
+            }, completion: { result in
+                switch result {
+                case .failure(let failure): print("download=failed reason=\(failure.rawValue)")
+                case .success(let file):
+                    print("download=complete file=\(file.lastPathComponent)")
+                    switch MacUpdater.verify(file, version: package.version, package: package) {
+                    case .success:
+                        try? UpdateState(package: package, stage: .verified, from: version, channel: channel)
+                            .save(to: MacUpdater.directory)
+                        print("verify=accepted readyToInstall=\(package.version)")
+                        status = 0
+                    case .failure(let failure):
+                        try? FileManager.default.removeItem(at: file)
+                        print("verify=refused reason=\(failure.rawValue)")
+                    }
+                }
+                finished = true
+            })
+            download.start()
+            objc_setAssociatedObject(NSApplication.shared, "baddel-download", download, .OBJC_ASSOCIATION_RETAIN)
+        }
+        let deadline = Date().addingTimeInterval(180)
+        while !finished, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+        exit(finished ? status : 1)
+    }
+}
+
 // `Baddel --login-item status|enable|disable` reports or changes "Open at
 // login" exactly as the Settings checkbox does, and prints what macOS reports.
 // Enabling is refused unless this is the copy in /Applications.

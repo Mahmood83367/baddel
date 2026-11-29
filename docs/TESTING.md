@@ -5,7 +5,138 @@ means the check produced the expected text or the expected refusal; nothing
 here is inferred. The first part covers what 0.2.0 added; the sections after
 it are the 0.1.0 record, which still applies.
 
-## Added in 0.2.3
+## Added in 0.3.0: in-app updates
+
+### In-app updates
+
+**Rules shared by all platforms** (`shared/fixtures/update-offers.json`, run by
+the Swift and the C# test suites): 19 situations of what a release offers an
+installation, including a release without the right file, a file outside the
+release's own downloads, a missing or malformed checksum, a newer preview on
+the stable channel, and Windows and Linux packages with and without a trusted
+key and a signed manifest.
+
+**macOS, automated** (`swift test`, 48 tests; and
+`macos/scripts/update-verify-check.sh`, 25 checks, run on the release Mac and
+on a GitHub-hosted macOS 15 runner against the published, notarized
+`Baddel-0.2.2-macos-universal.pkg`). Every case asks the built app whether it
+would accept a file; nothing is installed or opened. Each recovery case is a
+separate process, as after a restart.
+
+| Check | Result |
+|---|---|
+| The notarized installer is accepted | Passed |
+| The same file under another version number | Refused |
+| One changed byte in the payload | Refused |
+| A download that was cut short | Refused |
+| The same contents repackaged without a signature | Refused |
+| A package with a script added | Refused |
+| A file that is not a package; a missing file | Refused |
+| Empty updates folder at start: nothing to do | Passed |
+| Interrupted download: partial file removed, nothing offered | Passed |
+| Installation started, old version still running: offered again | Passed |
+| Waiting package altered: discarded | Passed |
+| Asked again after another restart: still offered, nothing changed | Passed |
+| The waiting file is a genuine, notarized Baddel installer, but the record says the release published a different file (another SHA-256, or another size) | Discarded |
+| A record without the release's size and SHA-256 | Discarded |
+| File and record both replaced by an unsigned package, so that they match each other | Discarded, by the publisher check |
+| Downloaded on the preview channel, preview still selected | Offered |
+| Downloaded on preview, channel switched to stable; downloaded on stable, switched to preview | Discarded |
+| Start-up recovery and hand-off run the way the app runs them, without opening the Installer (`--update-responsiveness`): both reach the Installer step, the record says installation started and carries the release digest | Passed |
+| Longest time the main thread was kept from running during that | 7 to 12 ms over three runs on the release Mac; the check fails at 250 ms |
+| New version running: finished, folder emptied | Passed |
+| A record pointing outside the updates folder: discarded | Passed |
+
+**macOS, live, on the release Mac** (macOS 26.5.2), with a build of this
+branch told to regard itself as 0.2.1:
+
+| Check | Result |
+|---|---|
+| `--update-offer stable`: the public release list offers 0.2.2 as installable, with the published file's size (1,867,096 bytes) and SHA-256 | Passed |
+| `--update-fetch stable`: the published installer is downloaded from GitHub, verified (hash, Developer ID Installer of team 7NGNGSXQK5, notarization, contents, version) and left ready to install | Passed |
+| `--update-pending` after that: resumable; after altering the file: discarded; as version 0.2.2: completed and cleaned | Passed |
+| `--update-handoff` (29 November 2026, throwaway updates folder): the downloaded 0.2.2 installer is checked again and opened in the real macOS Installer, which holds exactly that file; the record says installation started, with the release digest; the watcher that reopens Baddel started and was waiting for the Installer to quit. The Installer was left at its first page; nothing was installed. (The watcher, started from a command-line session, ended with that session, so the reopening was not observed.) | Passed |
+
+**Windows and Linux rules, automated** (`dotnet test`, 46 core tests on
+`windows-latest` and on Ubuntu 24.04, 10 Linux-layer tests). The release in
+these tests exists only in memory, and its manifest is signed with a key that
+is generated for the test run and discarded; no request leaves the process.
+
+| Check | Result |
+|---|---|
+| Successful upgrade: offer, signed manifest, download, verification, unpacking, swap, the new version's start, old files removed; settings untouched; only the release list, manifest, signature and package requested | Passed |
+| Package changed by one byte, longer than stated, or shorter | Refused; nothing left on disk |
+| Package and release checksum swapped together, manifest unchanged | Refused before any download |
+| Manifest changed by one byte; signed by another key; damaged signature; manifest or signature missing | Refused before any download |
+| The app as shipped (no trusted key) | Nothing offered for installation; a manifest is refused |
+| Preview manifest presented on the stable channel; manifest for another version than the release; not newer than the running version (downgrade); version that is not a version | Refused |
+| Connection lost half-way; cancelled | Partial file removed |
+| Killed during download | Partial file removed at next start |
+| Verified, not installed | Offered again; the manifest is confirmed again and the file reused |
+| Waiting package altered | Discarded |
+| Swap cut off after old files were moved aside | Old version put back at next start; package kept |
+| New version does not start | Old version put back; files only the new version had are removed |
+| Package altered between verification and unpacking; folder of another version inside | Refused |
+| ZIP or tar entry outside the target folder; a link in the tar; loose files | Refused |
+| A waiting package after a restart: held to the recorded size and SHA-256; a record without them, a replaced file, another channel | Discarded, as on macOS |
+| **Shared folder.** The installation folder also holds files and folders that are not Baddel's, among them a `.baddel-update` folder, a `.baddel-write-check` file and a `.baddel-update-…` folder with a token file and a journal inside. After the write probe, a start with nothing going on, staging, staging again, a swap, a cut-off swap undone at the next start, and a completed update | Every one of them is byte for byte as before; only Baddel's own work folder was created and removed |
+| A record in the updates folder that names one of those folders, with a wrong token, a short token, a name without the prefix, `..`, or not JSON | Not treated as the work folder; nothing removed |
+| A second update while old files are still set aside | Refused (`unfinishedUpdate`); the set-aside files unchanged |
+| A file of the installed version that was edited; somebody's file, or a folder, where the new version would add a file; a file where it needs a folder; no installed checksum list; a checksum list that belongs to something else | Update refused naming the path; folder exactly as before |
+| Putting the old version back after somebody replaced a file the update had put in place | That file is left alone; the old file stays set aside; reported as not complete |
+| Putting the old version back, asked twice | Second time changes nothing |
+| **On Windows:** the program being replaced is running (a copy of `cmd.exe`): moved aside, moved back while it runs, moved aside again; after the "new version" starts, the old program's file cannot be removed yet and that is neither an error nor taken for a cut-off update; removed after it exits | Passed |
+| **On Linux:** per-user installation updated with the real `install.sh` in a throwaway home; a new version that does not start, or reports another version, is put back; settings, the launcher link and an unrelated file next to the installation unchanged | Passed |
+| **On Linux, interrupted:** cut off while copying aside (half-made copy discarded, installation untouched); cut off in the middle of `install.sh` (new program, old or missing other files, marker gone); the recovery itself cut off with the installation emptied; the installation folder gone | Previous version put back each time; asking again changes nothing |
+| Cut off right after `install.sh` finished | The completely installed new version is kept; leftovers removed |
+| A retry while the copy of the old version still exists and the installation is half new | Refused; the copy still holds the old version; recovery then puts it back and the update goes through |
+| Another version installed by hand since the interruption | Left as it is |
+| Something at the copy's place that Baddel did not make; the copy's place is a link to elsewhere; an updates folder others can enter | Not used, not removed, not followed; nothing changed |
+| Packaged `Baddel.exe --update-probe`: confirms its own version, refuses another; the packaged app has no trusted key and offers nothing as installable | Passed |
+| `RemoveFinishedLeftovers`, the running app's retry after an update: never removes or undoes a swap that was cut off; on Windows, refuses while the old program is still running and finishes once it has exited | Passed |
+| `tools/update-manifest.py`: write, sign, verify; another key, a changed manifest, a changed, missing or extra-byte package, a damaged signature, a pre-release on the stable channel | 12 checks passed |
+
+**Windows, packaged, on a GitHub-hosted runner** (`windows-app` job,
+`baddel-wincheck --update-old … --update-new …`; run 46201494549, Windows
+Server build 26100). The packaged app of this version runs from a real
+folder with throwaway settings; a package built from the same source that
+reports version 99.0.0 is handed to the portable installer directly, so the
+signed-manifest step is not part of this check.
+
+| Check | Result |
+|---|---|
+| The old version is running from the folder; its probe answers with its own version and refuses another | Passed |
+| A new version whose program is not a program: reported, and the folder is exactly as before, with the old version still running | Passed |
+| Unpacked, swapped and probed while the old version is running; the program in the folder now answers as the new version | Passed |
+| The old files are set aside, not deleted, until the new version has started | Passed |
+| The new version, started with `--after-update`, waits while the old one is still there; when the old one ends it starts, removes the old files, and leaves nothing in the updates folder | Passed |
+| Every file of the new package is installed unchanged; the files and folders that are not Baddel's, and the settings, are exactly as before | Passed |
+
+The whole check takes about ten seconds. One earlier run (46197115801) stopped
+responding in this step and was cancelled after 48 minutes without output; it
+has not happened again. The step now waits at most eight minutes, writes a
+timestamped progress file, and prints the stacks of every process involved
+if it does not finish.
+
+Not done:
+
+- **A real installation through the macOS Installer.** It needs an
+  administrator password. The hand-off itself was run: the verified package
+  opens in the Installer and the reopen watcher starts. The installation,
+  and Baddel being reopened after the Installer quits, were not.
+  Installing and upgrading with the same package format is exercised in CI
+  with the unsigned test package (see 0.2.1).
+- **The macOS update windows as a person uses them** (progress, Cancel,
+  Install Now, Later). The same steps were run through the command-line modes.
+- **Any real upgrade on Windows or Linux.** No update signing key exists, so
+  the shipped apps cannot be made to install anything. The hand-over from the
+  old process to the new one was run with the packaged Windows app in CI (see
+  above); the Windows dialogs and progress window, and `baddel --update`
+  against a real release, were not. The file operations
+  under them were, as listed above.
+- **An update from 0.2.2**: that version has no installer, so there is nothing
+  to test; the upgrade from it is manual.
+## Added in 0.3.0: terminal safety (developed as 0.2.3, which was not released on its own)
 
 ### Terminals are refused by the desktop shortcut
 
