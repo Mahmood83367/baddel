@@ -52,18 +52,29 @@ public final class AXField: EditableField {
     /// Why this element cannot be corrected, as a code that is safe to log, or
     /// `nil` when it can.
     ///
-    /// A text element is accepted when Accessibility can write to it, or, with
-    /// the paste option on, when it is a text element whose text and selection
-    /// can be read and whose selection can be set: the paste path then selects
-    /// the exact range, checks it, and pastes over it.
+    /// Two rules keep the correction on real, editable text:
+    /// - an element of a terminal application is never accepted (see `TerminalApps`);
+    /// - the element must accept writes through Accessibility, to its value or
+    ///   to its selected text. A text area that can only be read, however much
+    ///   text it shows, is not an edit buffer. The paste option does not change
+    ///   that: it is a last resort for a writable field that ignores a write,
+    ///   never a way into a field Accessibility cannot write to.
+    ///
+    /// 0.2.2 also accepted, with the paste option on, an element that could be
+    /// read and selected but not written. That shape cannot be told apart from
+    /// text that is merely shown (a terminal's scrollback, a log, the terminal
+    /// pane of an editor in an application no list of terminals names), and a
+    /// paste aimed at such an element lands wherever that application sends
+    /// keyboard input. `macos/scripts/paste-fallback-check.sh` shows both cases
+    /// side by side. Narrowing this is deliberate.
     public var unsupportedReason: String? {
+        if TerminalApps.isTerminal(processID: processID) { return "terminal" }
         guard Self.textRoles.contains(role) else { return "notATextElement" }
         guard AX.range(element, kAXSelectedTextRangeAttribute) != nil else { return "noSelectionRange" }
-        if AX.isSettable(element, kAXValueAttribute) || AX.isSettable(element, kAXSelectedTextAttribute) { return nil }
-        guard AX.isSettable(element, kAXSelectedTextRangeAttribute), AX.string(element, kAXValueAttribute) != nil else {
+        guard AX.isSettable(element, kAXValueAttribute) || AX.isSettable(element, kAXSelectedTextAttribute) else {
             return "notWritable"
         }
-        return pasteFallback == nil ? "needsPasteOption" : nil
+        return nil
     }
 
     public var isTextElement: Bool { Self.textRoles.contains(role) }
@@ -110,6 +121,8 @@ public final class AXField: EditableField {
     /// text the range was planned against, and the range fits it.
     public func replace(range: UTF16Range, in snapshot: String, with new: String) throws {
         guard !isSecure else { throw Rejection.secureField }
+        // Checked again at the moment of writing, not only when the field was chosen.
+        guard unsupportedReason == nil else { throw Rejection.unsupportedField }
         let before = snapshot
         let expected = try CorrectionEngine.validatedReplacement(
             of: range, in: snapshot, current: try readText(), with: new)
@@ -155,7 +168,9 @@ public final class AXField: EditableField {
                 lastWriteStrategy = "value"
                 return
             }
-            if let pasteFallback, selectTarget() {
+            // Never in a terminal, whatever led here: a paste there lands on the
+            // command line or in the running program.
+            if let pasteFallback, unsupportedReason == nil, !TerminalApps.frontmostIsTerminal, selectTarget() {
                 var pasted = false
                 try pasteFallback.paste(
                     new,

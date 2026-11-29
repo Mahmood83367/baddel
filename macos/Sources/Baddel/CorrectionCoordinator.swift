@@ -41,6 +41,17 @@ final class CorrectionCoordinator {
             if !isRepeat { onNeedsPermission?() }
             return
         }
+        // In a terminal the shortcut does nothing here, on any press and in any
+        // mode: nothing is read from the window, nothing is written, nothing is
+        // armed. The shell and Claude Code integrations are the only way in.
+        TerminalApps.additional = Set(settings.extraTerminalBundleIDs)
+        if TerminalApps.frontmostIsTerminal {
+            timer?.cancel()
+            capturedField = nil
+            detector = DoublePressDetector(windowMs: settings.doublePressMs)
+            if !isRepeat { refuseTerminal() }
+            return
+        }
         let now = Int(ProcessInfo.processInfo.systemUptime * 1000)
         switch detector.press(atMs: now, isRepeat: isRepeat) {
         case .armed:
@@ -58,6 +69,20 @@ final class CorrectionCoordinator {
             break
         }
     }
+
+    private var terminalNoticeShownAt = Date.distantPast
+
+    private func refuseTerminal() {
+        DiagnosticsLog.record(
+            DiagnosticEvent(kind: .rejected, rejection: .unsupportedField),
+            bundleID: NSWorkspace.shared.frontmostApplication?.bundleIdentifier, detail: "terminal")
+        // Said once, not on every press of a double press.
+        guard Date().timeIntervalSince(terminalNoticeShownAt) > 1.5 else { return }
+        terminalNoticeShownAt = Date()
+        hud.show(message: Self.terminalMessage, anchor: nil, duration: 4)
+    }
+
+    static let terminalMessage = "Baddel doesn’t edit terminal windows directly. Set up the shell integration (Baddel’s terminal guide) to use it here."
 
     func hotKeyReleased() {
         detector.release()
@@ -82,6 +107,11 @@ final class CorrectionCoordinator {
     private func run(_ mode: CorrectionEngine.Mode) {
         var captured = capturedField
         capturedField = nil
+        // The window in front can have changed since the press was armed.
+        if TerminalApps.frontmostIsTerminal {
+            refuseTerminal()
+            return
+        }
         if captured == nil, lastCaptureReport.wake != nil, lastCaptureReport.wake != .notApplicable {
             // The app was only just asked for its accessibility tree and had not
             // finished when the shortcut was pressed. It has had the length of
@@ -132,7 +162,7 @@ final class CorrectionCoordinator {
                 bundleID: bundleID, role: field?.role, detail: detail.isEmpty ? nil : detail.joined(separator: " "))
             hud.show(
                 message: Self.message(for: rejection, unsupportedReason: reason), anchor: field?.frame,
-                duration: reason == "needsPasteOption" ? 4 : 2.2)
+                duration: reason == "terminal" ? 4 : 2.2)
         }
         scheduleAccessibilityRestore()
     }
@@ -177,7 +207,7 @@ final class CorrectionCoordinator {
         case .noFocusedField: return "No text field is focused in this app"
         case .unsupportedField:
             switch unsupportedReason {
-            case "needsPasteOption": return "This app only accepts pasted text. Turn on “Paste fallback” in Baddel’s Settings."
+            case "terminal": return terminalMessage
             case "notATextElement": return "The focused item isn't a text field"
             default: return "This field can't be edited by other apps"
             }

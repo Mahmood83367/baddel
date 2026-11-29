@@ -5,6 +5,143 @@ means the check produced the expected text or the expected refusal; nothing
 here is inferred. The first part covers what 0.2.0 added; the sections after
 it are the 0.1.0 record, which still applies.
 
+## Added in 0.2.3
+
+### Terminals are refused by the desktop shortcut
+
+**The report (0.2.2, macOS):** in Terminal.app the shortcut inserted converted
+scrollback at the zsh prompt, and in Claude Code it appended text and created
+`[Pasted text …]` blocks.
+
+**Cause.** Terminal's window is an `AXTextArea` whose value is the whole
+scrollback. It cannot be written through Accessibility, but its selection can
+be set. 0.2.2 accepted such an element when the paste option was on, selected
+a range of scrollback and pasted the conversion, which a terminal delivers to
+the command line or to the running program.
+
+Checked on macOS 26.5.2 against **real Terminal.app windows** (Terminal 2.15),
+opened for the check with sentinel lines as scrollback. No key was pressed in
+them; an unsent `igm` was placed on the zsh prompt by zsh itself (`print -z`).
+
+| Check | Result |
+|---|---|
+| 0.2.2 logic, paste option on, real Terminal window (`AXTextArea`, 2621 characters of scrollback, value not writable, selection settable) | Classified `supported`: the fault, reproduced |
+| Fixed logic, same window | `terminal`: refused |
+| The real correction engine with the paste option on, four runs alternating last-word and whole-field (`baddel-axcheck --expect-refusal`) | Refused every time (`unsupportedField`, detail `terminal`); window text unchanged |
+| The same against a real Terminal window running **real Claude Code 2.1.332** (throwaway configuration) | Refused every time; screen unchanged, no Arabic text, no pasted-text block |
+| Real Terminal.app zsh with the packaged integration: `igm` → one press | `هلو` exactly (6 bytes) |
+| …then zsh's undo | `igm` again |
+| …then pressing again | `هلو`, alone |
+| The window afterwards, read back: 40 sentinel lines, one prompt, the prompt line is exactly `BADDEL-CHECK-PROMPT> هلو`, no pasted-text block, no "command not found" | Passed |
+| Claude Code composer in a pseudo-terminal: `igm` pressed three times gives the conversion, `igm`, the conversion; never duplicated; no pasted-text block; undo steps back | Passed |
+| Linux, real xterm, xfce4-terminal and GNOME Terminal windows in CI: with Baddel holding the shortcut, one press and two more presses leave the command line untouched and no correction is logged | In CI |
+
+Also changed: a text area that Accessibility cannot write to is never accepted
+on macOS, with or without the paste option; the paste path is refused in a
+terminal on macOS and Windows; Windows refuses terminal windows by window class
+before reading anything; Linux refuses the accessibility role "terminal".
+
+What kind of test each of these was, since they are not the same thing:
+
+| Kind | What it exercises | Done |
+|---|---|---|
+| Real Terminal.app window, engine driven through Accessibility | The real window and its scrollback; Baddel's own decision and write path, called directly instead of by a key press | Yes |
+| Real Terminal.app window, shell-buffer integration | The real window; zsh's own line editor calling the packaged `Baddel --fix-text` and replacing its buffer, started by zsh, not by a key | Yes |
+| Claude Code in a pseudo-terminal | The real Claude Code and its real external-editor hand-over, with keys sent as bytes to a pseudo-terminal; no Terminal.app window | Yes |
+| Physical shortcut in a real Terminal.app zsh prompt or Claude Code draft | The whole chain from the keyboard | **No**, see below |
+| Windows: real console and Windows Terminal windows, real key presses, the packaged app running | The whole chain on Windows, for the case that must do nothing | Yes, in CI's desktop session |
+
+### Windows terminal windows
+
+Run by `baddel-wincheck --e2e` in CI, in the interactive desktop session of a
+GitHub-hosted Windows runner (Windows Server, Windows Terminal installed),
+against windows the check opens itself: a classic console (`conhost.exe`) and
+Windows Terminal (`wt.exe`), each running a PowerShell that reads two lines and
+writes them to a file. The **packaged** `Baddel.exe` is running with new
+settings (no shell integration has asked for the key) and the paste option
+on. The check types `igm` and Enter, then `igm` again, presses Baddel's
+shortcut once, then twice 120 ms apart, with real key events, and presses
+Enter. The typing and the Enter are the check's own.
+
+| Check | Classic console | Windows Terminal |
+|---|---|---|
+| Window class recognised as a terminal | `ConsoleWindowClass` | `CASCADIA_HOSTING_WINDOW_CLASS` |
+| The app's focus lookup offers no field | Passed | Passed |
+| The control inside, looked at directly with the paste option on, is not accepted as editable | No control | A UI Automation text control, refused |
+| The second line, after one press and a double press, is exactly the first (three characters); the window is still in front | Passed | Passed |
+
+Not run on the self-hosted Windows runner: its desktop session is
+disconnected and it has no .NET SDK. `baddel-wincheck.exe` is now published by
+CI as one self-contained file so that the same check can be run on any Windows
+desktop: `baddel-wincheck --e2e <extracted Baddel.exe> --out results.txt`.
+
+Not checked on Windows: the PowerShell integration's own correction in a
+window (it needs PSReadLine in an interactive console; the command it calls is
+checked in CI), and third-party terminals.
+
+### The paste option outside terminals (macOS)
+
+The change that stops terminals also narrows the paste option: 0.2.2 accepted
+a text element that could be read and selected but not written, and from 0.2.3
+a field must accept writes through Accessibility. Checked on macOS 26.5.2.
+
+**The Claude and ChatGPT message boxes** (Claude 6.28899.6, ChatGPT
+26.1120.50957), with `baddel-axcheck --composer-check`, which only works on an
+empty box, places a synthetic fixture, and puts the box back to empty. Nothing
+was sent and no existing draft was touched.
+
+| Check | Result |
+|---|---|
+| Claude: the box reports value and selected text writable; fixture corrected by a direct write, reversed, box restored to empty | Passed, strategy `value` |
+| ChatGPT: the same | Passed, strategy `value` |
+
+Neither depends on the paste path, so neither is affected.
+
+**Every text element of the 13 applications that were running** (`baddel-axcheck
+--survey`, which reads attributes only): App Store, ChatGPT, Claude, Finder,
+GitHub Desktop, Chrome, Notes, Notion, Phone, Safari, Telegram, Terminal and
+Windows App. 29 text elements accept writes and two can be neither written
+nor selected. The only elements that can be selected but not written are
+Terminal's seven scrollback areas. No
+non-terminal application here has a field that the narrower rule turns away.
+
+**Controls made for the check** (`macos/scripts/paste-fallback-check.sh`: a
+window of the check tool's own, the real engine, the synthetic text
+`ugd;l hgsghl`, the clipboard compared by hash before and after):
+
+| Control | Paste option | Result |
+|---|---|---|
+| Ordinary editable text view | on | Corrected by a direct write; the control holds the corrected text |
+| Says it accepts a write and ignores it; pasting works | on | Corrected by pasting (`strategy=paste`); the control holds the corrected text; clipboard as before |
+| The same | off | Refused (`writeFailed`), unchanged |
+| Editable by typing and pasting, not writable through Accessibility | on | Refused (`unsupportedField`), unchanged, clipboard untouched |
+| Text that is shown and selectable, not editable | on | Refused, unchanged, clipboard untouched |
+
+The last two are the point. Through Accessibility they are identical: role
+`AXTextArea`, text readable, selection settable, value not writable. One is an
+edit box and the other is a display, which is exactly what a terminal's
+scrollback is, and what the terminal pane inside a code editor is, in an
+application that no list of terminals will ever name. 0.2.2 accepted both.
+Accepting the first means accepting the second, so both are refused. This is a
+deliberate narrowing; what is lost is a kind of field that was never verified
+to work on macOS and that none of the applications above has.
+
+A WebKit web view (`baddel-axcheck --web-fixture`) reports its rich-text box
+and its text area as writable, like the Chromium-based apps: direct writes,
+no pasting.
+
+Not verified:
+
+- **A physical press of the shortcut in Terminal.app.** I may not type into
+  terminal applications on this Mac, and the installed 0.2.2 was running and
+  holding the same shortcut, so a real press would have triggered the faulty
+  version. The engine was run directly against the real windows instead.
+- **A real Claude Code draft inside Terminal.app.** A draft can only be put
+  there by typing. The refusal was checked against Claude Code's real screen
+  in Terminal, and the draft path in a pseudo-terminal.
+- **Windows Terminal.** The Windows change is covered by unit tests of the
+  window-class rule; no Windows Terminal window was available.
+
 ## Added in 0.2.2
 
 ### Developer ID signing of the macOS app and installer

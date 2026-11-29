@@ -151,6 +151,37 @@ public sealed class AppSettings
 }
 
 /// <summary>Works out where the Undo popup goes. Pure geometry, in screen pixels.</summary>
+/// <summary>
+/// Terminal windows. Baddel never edits them through UI Automation or by pasting.
+/// What a terminal window exposes as text is its screen and scrollback: output and
+/// prompts, not an edit buffer. Writing a correction back there, by any means, puts
+/// old output onto the command line. The text a shell is editing is only reachable
+/// through the shell, which is what the PSReadLine integration is for.
+/// </summary>
+public static class TerminalWindows
+{
+    /// <summary>
+    /// Top-level window classes of terminal hosts: Windows Terminal, the classic
+    /// console, and the common third-party terminals.
+    /// </summary>
+    public static readonly string[] WindowClasses =
+    {
+        "CASCADIA_HOSTING_WINDOW_CLASS", "ConsoleWindowClass", "PseudoConsoleWindow", "mintty", "VirtualConsoleClass",
+        "Alacritty", "org.wezfurlong.wezterm", "kitty", "PuTTY", "KiTTY",
+    };
+
+    /// <summary>UI Automation class names of terminal controls inside other windows.</summary>
+    public static readonly string[] ControlClasses = { "TermControl", "TerminalControl", "ConsoleWindowClass" };
+
+    public static bool IsTerminalWindowClass(string? className) =>
+        !string.IsNullOrEmpty(className) && Array.Exists(WindowClasses, c => string.Equals(c, className, StringComparison.OrdinalIgnoreCase));
+
+    public static bool IsTerminalControlClass(string? className) =>
+        !string.IsNullOrEmpty(className) && Array.Exists(ControlClasses, c => string.Equals(c, className, StringComparison.OrdinalIgnoreCase));
+
+    public static bool ForegroundIsTerminal() => IsTerminalWindowClass(ForegroundWindow.ClassName());
+}
+
 /// <summary>The window in front, by class name only (used to share the shortcut with terminals).</summary>
 public static class ForegroundWindow
 {

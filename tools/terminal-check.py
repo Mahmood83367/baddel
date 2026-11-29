@@ -473,6 +473,25 @@ exec {shlex.quote(os.path.abspath(args.bin))} --fix-draft --hint "$(cat {shlex.q
         report.check("Arabic typed for English", draft(), "hello world")
         clear()
 
+        # The reported draft: three letters, pressed repeatedly. Each press must
+        # replace the draft with exactly the conversion, never add to it, and
+        # never bring in anything that was on the screen.
+        if not remote:
+            expected = subprocess.run([os.path.abspath(args.bin), "--fix-text", "--mode", "line", "--hint", "none"], input=b"igm",
+                                      stdout=subprocess.PIPE, env=dict(os.environ, **isolation)).stdout.decode("utf-8").split("\n", 1)[1]
+            terminal.send("igm", 0.8)
+            terminal.send(CTRL_G, 2.5)
+            report.check("'igm': one press gives exactly the conversion and nothing else", draft(), expected)
+            terminal.send(CTRL_G, 2.5)
+            report.check("'igm': a second press converts it back, it does not duplicate", draft(), "igm")
+            terminal.send(CTRL_G, 2.5)
+            again = draft()
+            report.check("'igm': a third press gives the conversion again, still alone", again, expected)
+            report.check("'igm': no pasted-text block appears in the draft", "[Pasted text" in (again or ""), False)
+            terminal.send(CTRL_UNDERSCORE, 0.8)
+            report.check("'igm': undo steps back one press", draft(), "igm")
+            clear()
+
         # Baddel's own shortcut, bound in Claude Code's keybindings file to the same action.
         if shared_key:
             terminal.send("ugd;l hgsghl", 0.8)

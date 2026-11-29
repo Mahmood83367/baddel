@@ -121,13 +121,32 @@ use. Nothing is read or changed in the app by asking.
 
 When a press is refused, the message now says which case it was: no text
 field is focused, the focused item is not a text field, the field cannot be
-edited by other apps, or the app only accepts pasted text (with a pointer to
-the paste option in Settings). The same codes go to the system log, without
-any text:
+edited by other apps, or the window belongs to a terminal. The same codes go
+to the system log, without any text:
 
 ```bash
 log show --last 10m --predicate 'subsystem == "app.baddel"'
 ```
+
+## The paste option
+
+**Paste fallback** in Settings (off by default) is a last resort for a field
+that says it accepts a direct edit and then ignores it. Baddel then selects
+exactly the text to replace, checks the selection, pastes the correction, and
+restores your clipboard.
+
+From 0.2.3 it is not a way into a field that Accessibility cannot write to at
+all. Version 0.2.2 accepted any text element whose text could be read and
+whose selection could be set, and that description fits text that is only
+shown just as well as a text box: a terminal's scrollback, a log, the
+terminal pane of a code editor. From outside, an editable box that only takes
+pasted text and such a display cannot be told apart, and pasting into the
+wrong one puts text on a command line. So a field must accept writes through
+Accessibility to be corrected; if it does not, Baddel says the field cannot be
+edited by other apps and changes nothing.
+
+The message boxes of the Claude and ChatGPT apps accept direct writes and are
+corrected without pasting, with the option on or off.
 
 ## What was tested
 

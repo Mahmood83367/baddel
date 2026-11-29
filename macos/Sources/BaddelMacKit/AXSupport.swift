@@ -1,3 +1,4 @@
+import AppKit
 import ApplicationServices
 import Foundation
 
@@ -137,6 +138,39 @@ public enum WebAccessibility {
             asked[processID] = nil
         }
         for processID in asked.keys where kill(processID, 0) != 0 { asked[processID] = nil }
+    }
+}
+
+/// Terminal applications. Baddel never edits them through Accessibility.
+///
+/// What Accessibility calls the "text" of a terminal window is its screen and
+/// scrollback: output, prompts and banners, not an edit buffer. Reading it as
+/// a field and writing a correction back, by any means, puts old output onto
+/// the command line. The text a shell or a program in the terminal is editing
+/// is only reachable through that program, which is what the shell and Claude
+/// Code integrations are for. So on these apps a correction through
+/// Accessibility is refused outright, before anything is read.
+public enum TerminalApps {
+    public static let known: Set<String> = [
+        "com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty", "net.kovidgoyal.kitty",
+        "org.alacritty", "io.alacritty", "com.github.wez.wezterm", "dev.warp.Warp-Stable", "dev.warp.Warp",
+        "co.zeit.hyper", "org.tabby", "com.raphaelamorim.rio", "org.wezfurlong.wezterm",
+    ]
+
+    /// Bundle identifiers the user added (`terminalBundleIDs` in the app's preferences).
+    public static var additional: Set<String> = []
+
+    public static func isTerminal(bundleID: String?) -> Bool {
+        guard let bundleID else { return false }
+        return known.contains(bundleID) || additional.contains(bundleID)
+    }
+
+    public static func isTerminal(processID: pid_t) -> Bool {
+        isTerminal(bundleID: NSRunningApplication(processIdentifier: processID)?.bundleIdentifier)
+    }
+
+    public static var frontmostIsTerminal: Bool {
+        isTerminal(bundleID: NSWorkspace.shared.frontmostApplication?.bundleIdentifier)
     }
 }
 
