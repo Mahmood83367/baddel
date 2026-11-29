@@ -103,9 +103,9 @@ internal static class Program
             var line = result is null
                 ? "updateCheck=failed"
                 : $"channel={result.Channel} current={result.Current} latest={result.Latest ?? "none"} updateAvailable={result.UpdateAvailable} page={result.ReleasePage ?? "-"}";
-            line += $" automaticInstallationPossible={UpdateManifest.AutomaticInstallationPossible}";
+            line += $" automaticInstallationPossible={UpdateManifest.AutomaticInstallationPossible} testBuild={UpdateTrust.IsTestBuild}";
             using var transport = new HttpUpdateTransport(Version);
-            var offer = WindowsUpdater.Flow(transport).OfferAsync(channel, UpdatePackageKind.WindowsPortable).GetAwaiter().GetResult();
+            var offer = WindowsUpdater.Flow(transport).OfferAsync(channel, WindowsUpdater.Kind).GetAwaiter().GetResult();
             line += offer is null
                 ? " offer=failed"
                 : $" offer={offer.Kind} reason={offer.Reason ?? "-"} inPlace={(WindowsUpdater.WhyNotInPlace() is null ? "possible" : "no")}";
@@ -121,6 +121,10 @@ internal static class Program
         {
             return probeIndex + 1 < args.Length && args[probeIndex + 1] == Version && EmbeddedLayouts.Load().Layouts.Count >= 4 ? 0 : 3;
         }
+
+        // `Baddel.exe --check-for-updates-now` asks the running Baddel to check for updates,
+        // exactly as its menu item does (used by the update checks; a person uses the menu).
+        if (Array.IndexOf(args, "--check-for-updates-now") >= 0) return CommandWindow.Send() ? 0 : 1;
 
         using var mutex = new Mutex(true, @"Local\Baddel.SingleInstance", out var first);
         if (!first && Array.IndexOf(args, "--after-update") >= 0)

@@ -35,6 +35,7 @@ VERSION = re.compile(r"^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$")
 PACKAGES = (
     ("macos", "universal", "13.0", "Baddel-{v}-macos-universal.pkg"),
     ("windows", "x64", "10.0", "Baddel-{v}-windows-x64.zip"),
+    ("windows-setup", "x64", "10.0", "Baddel-{v}-windows-x64-setup.exe"),
     ("linux", "x64", "0", "Baddel-{v}-linux-x64-prototype.tar.gz"),
     ("linux-deb", "x64", "0", "baddel_{v}_amd64.deb"),
 )

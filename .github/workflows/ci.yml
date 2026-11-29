@@ -284,6 +284,25 @@ jobs:
           name: windows-installer-upgrade-check-TEST-ONLY
           path: dist/test-only/
           if-no-files-found: ignore
+      # In-app updates end to end: two TEST builds (97.0.0 and 98.0.0) that trust a
+      # disposable key made here and thrown away with the runner, a signed manifest, and a
+      # GitHub-like release served from 127.0.0.1. None of these files is uploaded.
+      - name: In-app update of an installed and a portable copy, with refusals (TEST builds, disposable key)
+        timeout-minutes: 25
+        shell: pwsh
+        run: |
+          $work = Join-Path $env:RUNNER_TEMP "update-e2e"
+          New-Item -ItemType Directory -Force "$work/old", "$work/new" | Out-Null
+          $key = [System.Security.Cryptography.ECDsa]::Create([System.Security.Cryptography.ECCurve+NamedCurves]::nistP256)
+          [IO.File]::WriteAllBytes("$work/key.pkcs8", $key.ExportPkcs8PrivateKey())
+          $public = [Convert]::ToBase64String($key.ExportSubjectPublicKeyInfo())
+          foreach ($pair in @(@("97.0.0", "old"), @("98.0.0", "new"))) {
+            ./windows/scripts/package-release.ps1 -CheckVersion $pair[0] -TestUpdateKey $public
+            ./windows/scripts/package-installer.ps1 -Version $pair[0]
+            Move-Item "dist/Baddel-$($pair[0])-windows-x64.zip", "dist/Baddel-$($pair[0])-windows-x64-setup.exe" "$work/$($pair[1])"
+            Remove-Item "dist/Baddel-$($pair[0])-windows-x64*"
+          }
+          ./windows/scripts/update-e2e-check.ps1 -Work $work -Out "$PWD/dist/update-e2e-checks.txt"
       - name: Update from this version to a newer package, on this throwaway runner
         timeout-minutes: 20
         shell: pwsh
@@ -331,6 +350,7 @@ jobs:
             dist/desktop-checks.txt
             dist/update-checks.txt
             dist/installer-checks.txt
+            dist/update-e2e-checks.txt
           if-no-files-found: ignore
       # The check tool as one self-contained file, so the same checks can be run
       # on a Windows desktop that has no .NET SDK (see docs/TESTING.md).
@@ -422,6 +442,24 @@ jobs:
             RESULTS_FILE="$PWD/dist/linux-clipboard-$compositor.txt" dbus-run-session -- xvfb-run -a -s "-screen 0 1024x768x24" \
               linux/scripts/clipboard-check.sh dist/check/Baddel-*-linux-x64-prototype/baddel "$compositor" || exit 1
           done
+      # In-app updates end to end on Linux: TEST builds (97.0.0, 98.0.0) trusting a
+      # disposable key made here, a signed manifest, a release served from 127.0.0.1.
+      # A per-user installation updated through the window, refusals, and a .deb handed to
+      # PackageKit. None of these files is uploaded.
+      - name: In-app update of a per-user installation and a .deb (TEST builds, disposable key)
+        run: |
+          work="$RUNNER_TEMP/update-e2e"; mkdir -p "$work/old" "$work/new"
+          openssl ecparam -name prime256v1 -genkey -noout -out "$work/key.pem"
+          public=$(python3 tools/update-manifest.py public-key "$work/key.pem")
+          for pair in "97.0.0 old" "98.0.0 new"; do
+            set -- $pair
+            BADDEL_CHECK_VERSION=$1 BADDEL_TEST_UPDATE_KEY="$public" linux/scripts/package-release.sh >/dev/null
+            BADDEL_CHECK_VERSION=$1 linux/scripts/package-deb.sh >/dev/null
+            mv "dist/Baddel-$1-linux-x64-prototype.tar.gz" "dist/baddel_$1_amd64.deb" "$work/$2/"
+            rm -f "dist/Baddel-$1-linux-x64-prototype.tar.gz.sha256" "dist/baddel_$1_amd64.deb.sha256"
+          done
+          RESULTS_FILE="$PWD/dist/linux-update-e2e.txt" BADDEL_UPDATE_DEB=1 dbus-run-session -- xvfb-run -a -s "-screen 0 1280x800x24" \
+            linux/scripts/update-e2e-check.sh "$work"
       # A Debian package from the same archive, and a second one with a higher
       # version that exists only to test upgrading.
       - name: Build the Debian package
@@ -477,4 +515,5 @@ jobs:
             dist/linux-text-fidelity-wayland.txt
             dist/linux-x11-smoke-clipboard-on.txt
             dist/linux-clipboard-*.txt
+            dist/linux-update-e2e.txt
           if-no-files-found: ignore

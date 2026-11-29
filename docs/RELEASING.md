@@ -203,3 +203,49 @@ release. `tools/test-update-manifest.sh` checks the tool with a throwaway key.
 
 Creating the release creates the tag, which starts a CI run on that commit
 with the strict `release-version` job. Check that it passed.
+
+The manifest names every package the release carries, including the Windows
+installer (`Baddel-<version>-windows-x64-setup.exe`, platform `windows-setup`),
+so build it (`windows/scripts/package-installer.ps1`) before writing the manifest.
+
+### Enrolling the update signing key
+
+Needed once, before Windows and Linux can install updates from inside Baddel.
+Only the owner can make the decisions in step 1; nothing here is automated.
+
+1. **Decide custody.** Where the private key lives offline (a hardware token
+   with an ECDSA P-256 slot, or an encrypted key file on removable storage with
+   its passphrase in a password manager), whether to enrol a second backup key
+   kept apart (recommended: an app can only trust keys it was built with), and
+   who may sign.
+2. **Create the key**, on the owner's own machine, with a passphrase:
+
+   ```bash
+   openssl ecparam -name prime256v1 -genkey -noout | openssl pkcs8 -topk8 -v2 aes-256-cbc -out "$KEY"
+   ```
+
+   ```bash
+   openssl pkey -in "$KEY" -pubout -out "$PUB"
+   ```
+
+   ```bash
+   tools/update-manifest.py public-key "$KEY"
+   ```
+
+   The last command prints the public half as one base64 line. Only that line
+   leaves the machine.
+3. **Enrol the public half** in a pull request: add the line to `trustedKeys`
+   in `macos/Sources/BaddelCore/Updates.swift` (`Data(base64Encoded: "…")!`)
+   and `TrustedKeys` in `windows/src/Baddel.Core/Updates.cs`
+   (`Convert.FromBase64String("…")`), and change the tests that assert the
+   lists are empty (`UpdateTests.swift`, `UpdateAndLayoutTests.cs`,
+   `UpdateTrustTests`) to assert exactly these keys. Release CI's check that a
+   packaged build cannot install updates is then changed to expect that it can.
+4. **The first release with the key** is installed by hand once more on Windows
+   and Linux (an older app cannot trust a key it was not built with). Say so in
+   its notes. From the next release on, sign its manifest as above and attach
+   `baddel-update-stable.json` and its `.sig`.
+
+Authenticode signing of the Windows installer and app is a separate decision
+(`BADDEL_SIGN_THUMBPRINT`); it changes what SmartScreen says, not what the
+updater trusts.
