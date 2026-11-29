@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Threading;
 using System.Windows.Forms;
 using Baddel.Core;
@@ -48,6 +49,38 @@ internal static class Program
                 current.TerminalSharing, AppSettings.Directory, "PowerShell", output, Console.Error);
             output.Flush();
             return code;
+        }
+
+        // `Baddel.exe --start-at-sign-in on|off|status` is the same switch as the one in
+        // Settings; the installer uses it for its option and when it removes Baddel.
+        var signInIndex = Array.IndexOf(args, "--start-at-sign-in");
+        if (signInIndex >= 0)
+        {
+            var executable = Environment.ProcessPath!;
+            switch (signInIndex + 1 < args.Length ? args[signInIndex + 1] : "status")
+            {
+                case "on":
+                    StartAtSignIn.Enable(executable);
+                    break;
+                case "off":
+                    StartAtSignIn.Disable();
+                    break;
+                case "off-if-this-copy":
+                    StartAtSignIn.DisableIfThisCopy(executable);
+                    break;
+                case "status":
+                    break;
+                default:
+                    return 2;
+            }
+            var state = StartAtSignIn.Read(executable);
+            var line = $"startAtSignIn={StartAtSignIn.Describe(state)} copy={(WindowsInstall.IsInstalledCopy(Path.GetDirectoryName(executable)!) ? "installed" : "portable")}";
+            var shortcuts = StartAtSignIn.StartupFolderShortcuts();
+            if (shortcuts.Length > 0) line += $" startupFolderShortcuts={shortcuts.Length}";
+            Console.Out.WriteLine(line);
+            var outIndex = Array.IndexOf(args, "--out");
+            if (outIndex >= 0 && outIndex + 1 < args.Length) System.IO.File.WriteAllText(args[outIndex + 1], line + Environment.NewLine);
+            return 0;
         }
 
         // `Baddel.exe --self-check` verifies what needs no user interaction and exits:
