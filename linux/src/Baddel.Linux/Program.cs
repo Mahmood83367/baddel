@@ -58,6 +58,7 @@ internal static class Program
                     + "baddel --check-updates [stable|preview]   look for a newer release (installs nothing)\n"
                     + "baddel --clipboard-history   open Clipboard History\n"
                     + "baddel --clipboard status|on|off   clipboard history (off unless you turn it on)\n"
+                    + "baddel --update [stable|preview] [--yes]   download a verified update; asks before each step\n"
                     + "baddel --fix-text …    correct a shell command line (used by shell/baddel.bash)\n"
                     + "baddel --fix-draft FILE   correct a Claude Code draft (used as its external editor)\n"
                     + "baddel --terminal-key status   how the shortcut reaches a terminal\n"
@@ -89,6 +90,10 @@ internal static class Program
                 return 0;
             case "--check-updates":
                 return CheckUpdates(args.ElementAtOrDefault(1));
+            case "--update":
+                // Download a verified update and, for a per-user installation, install
+                // it. A .deb is left to the package manager. See LinuxUpdater.
+                return LinuxUpdater.Run(args, Version);
             case "--socket-path":
                 // Where the trigger socket would live, or a refusal. Used by the checks.
                 if (TriggerChannel.SocketPath(create: args.Contains("--create")) is { } socketPath)
@@ -101,6 +106,9 @@ internal static class Program
             case "--xkb-group":
                 return XkbGroup(args.ElementAtOrDefault(1));
         }
+
+        // A per-user update that was cut off is undone before Baddel carries on.
+        LinuxUpdater.RecoverAtStart();
 
         var settings = LinuxSettings.Load();
         var groups = SessionGroups();

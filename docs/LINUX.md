@@ -115,6 +115,26 @@ desktop in the testing page.
   The first targets are Ubuntu LTS with GNOME on Wayland and on X11. Everything
   else is "untested" until someone runs the checks there.
 
+## Updates
+
+`baddel --check-updates [stable|preview]` says whether a newer release exists.
+`baddel --update [stable|preview] [--yes]` goes further, according to how
+Baddel was installed:
+
+- from the `.deb`: it downloads and verifies the new `.deb` and prints the
+  `sudo apt install <file>` command. The package manager owns the installed
+  files, so Baddel never runs it and never asks for root;
+- with `install.sh`: it unpacks the verified archive and runs the new
+  version's `install.sh`, keeping a copy of the old files until the new
+  program has reported its version;
+- run from a folder: nothing is replaced; the release page is printed.
+
+Linux packages are not signed, so a download is only accepted when an update
+manifest signed with a key compiled into Baddel names exactly that file. No
+such key exists yet, so today `baddel --update` reports a newer version, says
+why it cannot install it, and prints the release page. See the
+[updates guide](UPDATES.md).
+
 ## Testing
 
 A check tool equivalent to `baddel-wincheck`: a throwaway GTK window with a

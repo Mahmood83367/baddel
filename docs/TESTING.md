@@ -5,7 +5,7 @@ means the check produced the expected text or the expected refusal; nothing
 here is inferred. The first part covers what 0.2.0 added; the sections after
 it are the 0.1.0 record, which still applies.
 
-## Linux clipboard history (not yet released)
+## Added in 0.3.0: Linux clipboard history
 
 Everything below used synthetic text, generated images and temporary files
 only, in throwaway sessions with a temporary home folder; nothing read the
@@ -74,6 +74,273 @@ Not tested: any real desktop session (GNOME on Xorg, KDE Plasma, Xfce,
 Hyprland and others), real applications as the source of a copy (browsers,
 file managers, office suites, password managers), copying back on GNOME's or
 Weston's Wayland session, and other distributions.
+## Added in 0.3.0: in-app updates
+
+### In-app updates
+
+**Rules shared by all platforms** (`shared/fixtures/update-offers.json`, run by
+the Swift and the C# test suites): 19 situations of what a release offers an
+installation, including a release without the right file, a file outside the
+release's own downloads, a missing or malformed checksum, a newer preview on
+the stable channel, and Windows and Linux packages with and without a trusted
+key and a signed manifest.
+
+**macOS, automated** (`swift test`, 48 tests; and
+`macos/scripts/update-verify-check.sh`, 25 checks, run on the release Mac and
+on a GitHub-hosted macOS 15 runner against the published, notarized
+`Baddel-0.2.2-macos-universal.pkg`). Every case asks the built app whether it
+would accept a file; nothing is installed or opened. Each recovery case is a
+separate process, as after a restart.
+
+| Check | Result |
+|---|---|
+| The notarized installer is accepted | Passed |
+| The same file under another version number | Refused |
+| One changed byte in the payload | Refused |
+| A download that was cut short | Refused |
+| The same contents repackaged without a signature | Refused |
+| A package with a script added | Refused |
+| A file that is not a package; a missing file | Refused |
+| Empty updates folder at start: nothing to do | Passed |
+| Interrupted download: partial file removed, nothing offered | Passed |
+| Installation started, old version still running: offered again | Passed |
+| Waiting package altered: discarded | Passed |
+| Asked again after another restart: still offered, nothing changed | Passed |
+| The waiting file is a genuine, notarized Baddel installer, but the record says the release published a different file (another SHA-256, or another size) | Discarded |
+| A record without the release's size and SHA-256 | Discarded |
+| File and record both replaced by an unsigned package, so that they match each other | Discarded, by the publisher check |
+| Downloaded on the preview channel, preview still selected | Offered |
+| Downloaded on preview, channel switched to stable; downloaded on stable, switched to preview | Discarded |
+| Start-up recovery and hand-off run the way the app runs them, without opening the Installer (`--update-responsiveness`): both reach the Installer step, the record says installation started and carries the release digest | Passed |
+| Longest time the main thread was kept from running during that | 7 to 12 ms over three runs on the release Mac; the check fails at 250 ms |
+| New version running: finished, folder emptied | Passed |
+| A record pointing outside the updates folder: discarded | Passed |
+
+**macOS, live, on the release Mac** (macOS 26.5.2), with a build of this
+branch told to regard itself as 0.2.1:
+
+| Check | Result |
+|---|---|
+| `--update-offer stable`: the public release list offers 0.2.2 as installable, with the published file's size (1,867,096 bytes) and SHA-256 | Passed |
+| `--update-fetch stable`: the published installer is downloaded from GitHub, verified (hash, Developer ID Installer of team 7NGNGSXQK5, notarization, contents, version) and left ready to install | Passed |
+| `--update-pending` after that: resumable; after altering the file: discarded; as version 0.2.2: completed and cleaned | Passed |
+| `--update-handoff` (29 November 2026, throwaway updates folder): the downloaded 0.2.2 installer is checked again and opened in the real macOS Installer, which holds exactly that file; the record says installation started, with the release digest; the watcher that reopens Baddel started and was waiting for the Installer to quit. The Installer was left at its first page; nothing was installed. (The watcher, started from a command-line session, ended with that session, so the reopening was not observed.) | Passed |
+
+**Windows and Linux rules, automated** (`dotnet test`, 46 core tests on
+`windows-latest` and on Ubuntu 24.04, 10 Linux-layer tests). The release in
+these tests exists only in memory, and its manifest is signed with a key that
+is generated for the test run and discarded; no request leaves the process.
+
+| Check | Result |
+|---|---|
+| Successful upgrade: offer, signed manifest, download, verification, unpacking, swap, the new version's start, old files removed; settings untouched; only the release list, manifest, signature and package requested | Passed |
+| Package changed by one byte, longer than stated, or shorter | Refused; nothing left on disk |
+| Package and release checksum swapped together, manifest unchanged | Refused before any download |
+| Manifest changed by one byte; signed by another key; damaged signature; manifest or signature missing | Refused before any download |
+| The app as shipped (no trusted key) | Nothing offered for installation; a manifest is refused |
+| Preview manifest presented on the stable channel; manifest for another version than the release; not newer than the running version (downgrade); version that is not a version | Refused |
+| Connection lost half-way; cancelled | Partial file removed |
+| Killed during download | Partial file removed at next start |
+| Verified, not installed | Offered again; the manifest is confirmed again and the file reused |
+| Waiting package altered | Discarded |
+| Swap cut off after old files were moved aside | Old version put back at next start; package kept |
+| New version does not start | Old version put back; files only the new version had are removed |
+| Package altered between verification and unpacking; folder of another version inside | Refused |
+| ZIP or tar entry outside the target folder; a link in the tar; loose files | Refused |
+| A waiting package after a restart: held to the recorded size and SHA-256; a record without them, a replaced file, another channel | Discarded, as on macOS |
+| **Shared folder.** The installation folder also holds files and folders that are not Baddel's, among them a `.baddel-update` folder, a `.baddel-write-check` file and a `.baddel-update-…` folder with a token file and a journal inside. After the write probe, a start with nothing going on, staging, staging again, a swap, a cut-off swap undone at the next start, and a completed update | Every one of them is byte for byte as before; only Baddel's own work folder was created and removed |
+| A record in the updates folder that names one of those folders, with a wrong token, a short token, a name without the prefix, `..`, or not JSON | Not treated as the work folder; nothing removed |
+| A second update while old files are still set aside | Refused (`unfinishedUpdate`); the set-aside files unchanged |
+| A file of the installed version that was edited; somebody's file, or a folder, where the new version would add a file; a file where it needs a folder; no installed checksum list; a checksum list that belongs to something else | Update refused naming the path; folder exactly as before |
+| Putting the old version back after somebody replaced a file the update had put in place | That file is left alone; the old file stays set aside; reported as not complete |
+| Putting the old version back, asked twice | Second time changes nothing |
+| **On Windows:** the program being replaced is running (a copy of `cmd.exe`): moved aside, moved back while it runs, moved aside again; after the "new version" starts, the old program's file cannot be removed yet and that is neither an error nor taken for a cut-off update; removed after it exits | Passed |
+| **On Linux:** per-user installation updated with the real `install.sh` in a throwaway home; a new version that does not start, or reports another version, is put back; settings, the launcher link and an unrelated file next to the installation unchanged | Passed |
+| **On Linux, interrupted:** cut off while copying aside (half-made copy discarded, installation untouched); cut off in the middle of `install.sh` (new program, old or missing other files, marker gone); the recovery itself cut off with the installation emptied; the installation folder gone | Previous version put back each time; asking again changes nothing |
+| Cut off right after `install.sh` finished | The completely installed new version is kept; leftovers removed |
+| A retry while the copy of the old version still exists and the installation is half new | Refused; the copy still holds the old version; recovery then puts it back and the update goes through |
+| Another version installed by hand since the interruption | Left as it is |
+| Something at the copy's place that Baddel did not make; the copy's place is a link to elsewhere; an updates folder others can enter | Not used, not removed, not followed; nothing changed |
+| Packaged `Baddel.exe --update-probe`: confirms its own version, refuses another; the packaged app has no trusted key and offers nothing as installable | Passed |
+| `RemoveFinishedLeftovers`, the running app's retry after an update: never removes or undoes a swap that was cut off; on Windows, refuses while the old program is still running and finishes once it has exited | Passed |
+| `tools/update-manifest.py`: write, sign, verify; another key, a changed manifest, a changed, missing or extra-byte package, a damaged signature, a pre-release on the stable channel | 12 checks passed |
+
+**Windows, packaged, on a GitHub-hosted runner** (`windows-app` job,
+`baddel-wincheck --update-old … --update-new …`; run 46201494549, Windows
+Server build 26100). The packaged app of this version runs from a real
+folder with throwaway settings; a package built from the same source that
+reports version 99.0.0 is handed to the portable installer directly, so the
+signed-manifest step is not part of this check.
+
+| Check | Result |
+|---|---|
+| The old version is running from the folder; its probe answers with its own version and refuses another | Passed |
+| A new version whose program is not a program: reported, and the folder is exactly as before, with the old version still running | Passed |
+| Unpacked, swapped and probed while the old version is running; the program in the folder now answers as the new version | Passed |
+| The old files are set aside, not deleted, until the new version has started | Passed |
+| The new version, started with `--after-update`, waits while the old one is still there; when the old one ends it starts, removes the old files, and leaves nothing in the updates folder | Passed |
+| Every file of the new package is installed unchanged; the files and folders that are not Baddel's, and the settings, are exactly as before | Passed |
+
+The whole check takes about ten seconds. One earlier run (46197115801) stopped
+responding in this step and was cancelled after 48 minutes without output; it
+has not happened again. The step now waits at most eight minutes, writes a
+timestamped progress file, and prints the stacks of every process involved
+if it does not finish.
+
+Not done:
+
+- **A real installation through the macOS Installer.** It needs an
+  administrator password. The hand-off itself was run: the verified package
+  opens in the Installer and the reopen watcher starts. The installation,
+  and Baddel being reopened after the Installer quits, were not.
+  Installing and upgrading with the same package format is exercised in CI
+  with the unsigned test package (see 0.2.1).
+- **The macOS update windows as a person uses them** (progress, Cancel,
+  Install Now, Later). The same steps were run through the command-line modes.
+- **Any real upgrade on Windows or Linux.** No update signing key exists, so
+  the shipped apps cannot be made to install anything. The hand-over from the
+  old process to the new one was run with the packaged Windows app in CI (see
+  above); the Windows dialogs and progress window, and `baddel --update`
+  against a real release, were not. The file operations
+  under them were, as listed above.
+- **An update from 0.2.2**: that version has no installer, so there is nothing
+  to test; the upgrade from it is manual.
+## Added in 0.3.0: terminal safety (developed as 0.2.3, which was not released on its own)
+
+### Terminals are refused by the desktop shortcut
+
+**The report (0.2.2, macOS):** in Terminal.app the shortcut inserted converted
+scrollback at the zsh prompt, and in Claude Code it appended text and created
+`[Pasted text …]` blocks.
+
+**Cause.** Terminal's window is an `AXTextArea` whose value is the whole
+scrollback. It cannot be written through Accessibility, but its selection can
+be set. 0.2.2 accepted such an element when the paste option was on, selected
+a range of scrollback and pasted the conversion, which a terminal delivers to
+the command line or to the running program.
+
+Checked on macOS 26.5.2 against **real Terminal.app windows** (Terminal 2.15),
+opened for the check with sentinel lines as scrollback. No key was pressed in
+them; an unsent `igm` was placed on the zsh prompt by zsh itself (`print -z`).
+
+| Check | Result |
+|---|---|
+| 0.2.2 logic, paste option on, real Terminal window (`AXTextArea`, 2621 characters of scrollback, value not writable, selection settable) | Classified `supported`: the fault, reproduced |
+| Fixed logic, same window | `terminal`: refused |
+| The real correction engine with the paste option on, four runs alternating last-word and whole-field (`baddel-axcheck --expect-refusal`) | Refused every time (`unsupportedField`, detail `terminal`); window text unchanged |
+| The same against a real Terminal window running **real Claude Code 2.1.332** (throwaway configuration) | Refused every time; screen unchanged, no Arabic text, no pasted-text block |
+| Real Terminal.app zsh with the packaged integration: `igm` → one press | `هلو` exactly (6 bytes) |
+| …then zsh's undo | `igm` again |
+| …then pressing again | `هلو`, alone |
+| The window afterwards, read back: 40 sentinel lines, one prompt, the prompt line is exactly `BADDEL-CHECK-PROMPT> هلو`, no pasted-text block, no "command not found" | Passed |
+| Claude Code composer in a pseudo-terminal: `igm` pressed three times gives the conversion, `igm`, the conversion; never duplicated; no pasted-text block; undo steps back | Passed |
+| Linux, real xterm, xfce4-terminal and GNOME Terminal windows in CI: with Baddel holding the shortcut, one press and two more presses leave the command line untouched and no correction is logged | In CI |
+
+Also changed: a text area that Accessibility cannot write to is never accepted
+on macOS, with or without the paste option; the paste path is refused in a
+terminal on macOS and Windows; Windows refuses terminal windows by window class
+before reading anything; Linux refuses the accessibility role "terminal".
+
+What kind of test each of these was, since they are not the same thing:
+
+| Kind | What it exercises | Done |
+|---|---|---|
+| Real Terminal.app window, engine driven through Accessibility | The real window and its scrollback; Baddel's own decision and write path, called directly instead of by a key press | Yes |
+| Real Terminal.app window, shell-buffer integration | The real window; zsh's own line editor calling the packaged `Baddel --fix-text` and replacing its buffer, started by zsh, not by a key | Yes |
+| Claude Code in a pseudo-terminal | The real Claude Code and its real external-editor hand-over, with keys sent as bytes to a pseudo-terminal; no Terminal.app window | Yes |
+| Physical shortcut in a real Terminal.app zsh prompt or Claude Code draft | The whole chain from the keyboard | **No**, see below |
+| Windows: real console and Windows Terminal windows, real key presses, the packaged app running | The whole chain on Windows, for the case that must do nothing | Yes, in CI's desktop session |
+
+### Windows terminal windows
+
+Run by `baddel-wincheck --e2e` in CI, in the interactive desktop session of a
+GitHub-hosted Windows runner (Windows Server, Windows Terminal installed),
+against windows the check opens itself: a classic console (`conhost.exe`) and
+Windows Terminal (`wt.exe`), each running a PowerShell that reads two lines and
+writes them to a file. The **packaged** `Baddel.exe` is running with new
+settings (no shell integration has asked for the key) and the paste option
+on. The check types `igm` and Enter, then `igm` again, presses Baddel's
+shortcut once, then twice 120 ms apart, with real key events, and presses
+Enter. The typing and the Enter are the check's own.
+
+| Check | Classic console | Windows Terminal |
+|---|---|---|
+| Window class recognised as a terminal | `ConsoleWindowClass` | `CASCADIA_HOSTING_WINDOW_CLASS` |
+| The app's focus lookup offers no field | Passed | Passed |
+| The control inside, looked at directly with the paste option on, is not accepted as editable | No control | A UI Automation text control, refused |
+| The second line, after one press and a double press, is exactly the first (three characters); the window is still in front | Passed | Passed |
+
+Not run on the self-hosted Windows runner: its desktop session is
+disconnected and it has no .NET SDK. `baddel-wincheck.exe` is now published by
+CI as one self-contained file so that the same check can be run on any Windows
+desktop: `baddel-wincheck --e2e <extracted Baddel.exe> --out results.txt`.
+
+Not checked on Windows: the PowerShell integration's own correction in a
+window (it needs PSReadLine in an interactive console; the command it calls is
+checked in CI), and third-party terminals.
+
+### The paste option outside terminals (macOS)
+
+The change that stops terminals also narrows the paste option: 0.2.2 accepted
+a text element that could be read and selected but not written, and from 0.2.3
+a field must accept writes through Accessibility. Checked on macOS 26.5.2.
+
+**The Claude and ChatGPT message boxes** (Claude 6.28899.6, ChatGPT
+26.1120.50957), with `baddel-axcheck --composer-check`, which only works on an
+empty box, places a synthetic fixture, and puts the box back to empty. Nothing
+was sent and no existing draft was touched.
+
+| Check | Result |
+|---|---|
+| Claude: the box reports value and selected text writable; fixture corrected by a direct write, reversed, box restored to empty | Passed, strategy `value` |
+| ChatGPT: the same | Passed, strategy `value` |
+
+Neither depends on the paste path, so neither is affected.
+
+**Every text element of the 13 applications that were running** (`baddel-axcheck
+--survey`, which reads attributes only): App Store, ChatGPT, Claude, Finder,
+GitHub Desktop, Chrome, Notes, Notion, Phone, Safari, Telegram, Terminal and
+Windows App. 29 text elements accept writes and two can be neither written
+nor selected. The only elements that can be selected but not written are
+Terminal's seven scrollback areas. No
+non-terminal application here has a field that the narrower rule turns away.
+
+**Controls made for the check** (`macos/scripts/paste-fallback-check.sh`: a
+window of the check tool's own, the real engine, the synthetic text
+`ugd;l hgsghl`, the clipboard compared by hash before and after):
+
+| Control | Paste option | Result |
+|---|---|---|
+| Ordinary editable text view | on | Corrected by a direct write; the control holds the corrected text |
+| Says it accepts a write and ignores it; pasting works | on | Corrected by pasting (`strategy=paste`); the control holds the corrected text; clipboard as before |
+| The same | off | Refused (`writeFailed`), unchanged |
+| Editable by typing and pasting, not writable through Accessibility | on | Refused (`unsupportedField`), unchanged, clipboard untouched |
+| Text that is shown and selectable, not editable | on | Refused, unchanged, clipboard untouched |
+
+The last two are the point. Through Accessibility they are identical: role
+`AXTextArea`, text readable, selection settable, value not writable. One is an
+edit box and the other is a display, which is exactly what a terminal's
+scrollback is, and what the terminal pane inside a code editor is, in an
+application that no list of terminals will ever name. 0.2.2 accepted both.
+Accepting the first means accepting the second, so both are refused. This is a
+deliberate narrowing; what is lost is a kind of field that was never verified
+to work on macOS and that none of the applications above has.
+
+A WebKit web view (`baddel-axcheck --web-fixture`) reports its rich-text box
+and its text area as writable, like the Chromium-based apps: direct writes,
+no pasting.
+
+Not verified:
+
+- **A physical press of the shortcut in Terminal.app.** I may not type into
+  terminal applications on this Mac, and the installed 0.2.2 was running and
+  holding the same shortcut, so a real press would have triggered the faulty
+  version. The engine was run directly against the real windows instead.
+- **A real Claude Code draft inside Terminal.app.** A draft can only be put
+  there by typing. The refusal was checked against Claude Code's real screen
+  in Terminal, and the draft path in a pseudo-terminal.
+- **Windows Terminal.** The Windows change is covered by unit tests of the
+  window-class rule; no Windows Terminal window was available.
 
 ## Added in 0.2.2
 

@@ -36,6 +36,8 @@ public sealed class FocusProvider : IFocusProvider
         {
             var foreground = NativeMethods.GetForegroundWindow();
             if (foreground == IntPtr.Zero) return null;
+            // A terminal window is refused before anything in it is looked at.
+            if (TerminalWindows.IsTerminalWindowClass(NativeMethods.ClassName(foreground))) return null;
             thread = NativeMethods.GetWindowThreadProcessId(foreground, out var processId);
             // Baddel never edits its own windows.
             if (processId == OwnProcessId) return null;

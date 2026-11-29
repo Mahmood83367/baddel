@@ -70,7 +70,9 @@ Baddel edits fields through the desktop's accessibility service. GTK 3 and GTK 4
 
 ## In a terminal
 
-The shortcut above does not reach a terminal prompt, so Baddel offers two opt-in integrations there. Neither runs a command or sends a message for you, and Baddel does not switch the keyboard layout in a terminal.
+In a terminal window the shortcut by itself does nothing: Baddel never reads a terminal's screen, and never types, pastes or presses Enter there. Text in a terminal is corrected only through two opt-in integrations, which work on the shell's own edit buffer and on Claude Code's own draft. Neither runs a command or sends a message for you, and Baddel does not switch the keyboard layout in a terminal.
+
+> **If you have `0.2.2` on macOS:** with **Paste fallback** switched on, `0.2.2` pasted converted screen text into Terminal. Switch **Paste fallback** off in Baddel's Settings until you upgrade to `0.2.3`, which refuses terminal windows outright.
 
 **Shell command line.** Add one line to your shell's start-up file, then open a new terminal:
 
@@ -120,8 +122,9 @@ Copies that a password manager marks as secret are not recorded. Many applicatio
 ## Layouts, updates, and privacy
 
 - **Layouts.** Settings support common Arabic and English layouts, including Arabic–PC and British on macOS and Arabic (101), Arabic (102), US and United Kingdom on Windows. You can also add a custom JSON layout file, which Baddel checks before using it. [Layout guide](docs/LAYOUTS.md)
-- **Updates.** Choose **Check for Updates** from the menu on macOS or Windows, or run `./baddel --check-updates stable` on Linux. macOS and Windows can check once a day if you enable it. Choose **Stable releases and previews** in Settings to include pre-releases. The current version lets you download and install new releases manually. [Updates guide](docs/UPDATES.md)
-- **Privacy.** Corrections run on your computer when you press the shortcut. Optional clipboard history stays on your computer. Update checks contact GitHub for release information.
+- **Updates.** Choose **Check for Updates** from the menu on macOS or Windows, or run `baddel --update` on Linux. From 0.3.0 on macOS, **Install Update** downloads the new installer, checks that it is signed by Baddel's publisher and notarized by Apple, and opens it in the macOS Installer; nothing is installed without your confirmation. The Installer asks for an administrator password, and Baddel opens again once the Installer has quit. Windows and Linux still open the release page for a manual download, until an update signing key exists; a Linux `.deb` installation is always updated through your package manager. macOS and Windows can check once a day if you enable it, and **Stable releases and previews** in Settings includes pre-releases. [Updates guide](docs/UPDATES.md)
+- **Upgrading from 0.2.2 or earlier.** Those versions cannot install an update themselves. Upgrade once by hand: download the new package from the [releases page](https://github.com/Mahmood83367/baddel/releases), quit Baddel, and install it over the old version. Your settings and clipboard history are kept. After that, updates are offered inside Baddel on macOS.
+- **Privacy.** Corrections run on your computer when you press the shortcut. Optional clipboard history stays on your computer. Update checks and downloads contact GitHub only, anonymously.
 
 ## Contribute and license
 

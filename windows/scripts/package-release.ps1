@@ -12,16 +12,26 @@
 .PARAMETER Dotnet
   Path to dotnet.exe. Defaults to the one on PATH.
 
+.PARAMETER CheckVersion
+  For checks only: build a package that reports this version instead of the
+  one in the VERSION file. Never publish such a package.
+
 .NOTES
   Signing is opt-in and uses only a certificate you already have. Set
   BADDEL_SIGN_THUMBPRINT to the thumbprint of a code-signing certificate in
   your certificate store (signtool.exe must be on PATH). Without it the
   executable is not signed, and README.txt in the ZIP says so.
 #>
-param([string]$Dotnet = "dotnet")
+param([string]$Dotnet = "dotnet", [string]$CheckVersion = "")
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $version = (Get-Content (Join-Path $root "VERSION") -Raw).Trim()
+# -CheckVersion builds a package that says it is another version. It exists for
+# the update check in CI, which needs a "newer" package to update to; such a
+# package is never published. (PowerShell variable names ignore case, so this
+# parameter must not be called "Version".)
+$versionArguments = @()
+if ($CheckVersion) { $version = $CheckVersion; $versionArguments = @("-p:Version=$CheckVersion") }
 $name = "Baddel-$version-windows-x64"
 $dist = Join-Path $root "dist"
 $stage = Join-Path $dist $name
@@ -35,7 +45,7 @@ Remove-Item $zip, "$zip.sha256" -ErrorAction SilentlyContinue
   -c Release -r win-x64 --self-contained true `
   -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true `
   -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=none `
-  -o (Join-Path $dist "publish") --nologo -v q
+  -o (Join-Path $dist "publish") --nologo -v q @versionArguments
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed" }
 Copy-Item (Join-Path $dist "publish\Baddel.exe") $stage
 Remove-Item (Join-Path $dist "publish") -Recurse -Force

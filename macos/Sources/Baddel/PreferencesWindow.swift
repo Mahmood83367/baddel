@@ -109,7 +109,9 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
     private let loginStatus = NSTextField(wrappingLabelWithString: "")
     private let channelPopup = NSPopUpButton()
     private let autoCheckCheckbox = NSButton(
-        checkboxWithTitle: "Check for updates once a day (never downloads or installs)", target: nil, action: nil)
+        checkboxWithTitle: "Check for updates once a day", target: nil, action: nil)
+    private let autoDownloadCheckbox = NSButton(
+        checkboxWithTitle: "Download a verified update in the background (asks before installing)", target: nil, action: nil)
 
     convenience init() {
         let window = NSWindow(
@@ -153,6 +155,8 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
         channelPopup.target = self
         channelPopup.action = #selector(changed)
         autoCheckCheckbox.state = settings.checksForUpdatesAutomatically ? .on : .off
+        autoDownloadCheckbox.state = settings.downloadsUpdatesAutomatically ? .on : .off
+        autoDownloadCheckbox.isEnabled = settings.checksForUpdatesAutomatically
         loginCheckbox.target = self
         loginCheckbox.action = #selector(loginItemChanged)
         loginStatus.textColor = .secondaryLabelColor
@@ -167,7 +171,7 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
         terminalStatus.font = .systemFont(ofSize: 11)
         terminalStatus.preferredMaxLayoutWidth = 330
         refreshTerminalStatus()
-        for checkbox in [switchCheckbox, pasteCheckbox, autoCheckCheckbox] {
+        for checkbox in [switchCheckbox, pasteCheckbox, autoCheckCheckbox, autoDownloadCheckbox] {
             checkbox.target = self
             checkbox.action = #selector(changed)
         }
@@ -192,6 +196,7 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
             [NSGridCell.emptyContentView, loginStatus],
             [NSTextField(labelWithString: "Updates:"), channelPopup],
             [NSGridCell.emptyContentView, autoCheckCheckbox],
+            [NSGridCell.emptyContentView, autoDownloadCheckbox],
         ])
         grid.column(at: 0).xPlacement = .trailing
         grid.rowSpacing = 10
@@ -290,6 +295,8 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
         refreshTerminalStatus()
         settings.updateChannel = UpdateChannel.allCases[max(channelPopup.indexOfSelectedItem, 0)]
         settings.checksForUpdatesAutomatically = autoCheckCheckbox.state == .on
+        autoDownloadCheckbox.isEnabled = settings.checksForUpdatesAutomatically
+        settings.downloadsUpdatesAutomatically = settings.checksForUpdatesAutomatically && autoDownloadCheckbox.state == .on
         updateIntervalLabel()
         onSettingsChanged?()
     }

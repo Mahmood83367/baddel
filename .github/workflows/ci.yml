@@ -29,6 +29,10 @@ jobs:
         run: tools/test-check-version.sh
       - name: VERSION is not lower than any published version
         run: tools/check-version.sh
+      # Writes, signs and verifies an update manifest with a key that is made
+      # for this run and deleted again.
+      - name: Update manifest tool
+        run: tools/test-update-manifest.sh
 
   # Strict check when a release is tagged: the tag must be v<VERSION>, and that
   # version must be published from exactly this commit. Reusing a published
@@ -55,6 +59,15 @@ jobs:
       - name: Test
         run: swift test
         working-directory: macos
+      # The updater's package checks, against the published notarized installer of
+      # 0.2.2 and changed copies of it. Nothing is installed or opened.
+      - name: Updater accepts only the genuine notarized installer
+        run: |
+          mkdir -p "$RUNNER_TEMP/pkg"
+          curl -fsSL -o "$RUNNER_TEMP/pkg/Baddel-0.2.2-macos-universal.pkg" \
+            https://github.com/Mahmood83367/baddel/releases/download/v0.2.2/Baddel-0.2.2-macos-universal.pkg
+          echo "e2c87295598d708972f1d4895e2f511c2cdf0ffee771f39a33a78d46919ac9cd  $RUNNER_TEMP/pkg/Baddel-0.2.2-macos-universal.pkg" | shasum -a 256 -c
+          macos/scripts/update-verify-check.sh "$RUNNER_TEMP/pkg/Baddel-0.2.2-macos-universal.pkg" 0.2.2
       - name: Package (universal, ad-hoc signed)
         run: ./scripts/package-release.sh
         working-directory: macos
@@ -142,6 +155,21 @@ jobs:
           if (-not (Select-String -Path "$dir/LICENSE.txt" -Pattern 'Copyright \(c\) 2026 Mahmood' -Quiet)) { throw "license notice missing" }
           "PACKAGED_EXE=$dir/Baddel.exe" | Out-File $env:GITHUB_ENV -Append
           "PACKAGED_SHELL_SCRIPT=$dir/shell/baddel.ps1" | Out-File $env:GITHUB_ENV -Append
+      # How a version being replaced asks the new one whether it starts: the
+      # packaged program must confirm its own version and refuse any other.
+      - name: Update probe of the packaged app
+        shell: pwsh
+        run: |
+          $version = (Get-Content VERSION -Raw).Trim()
+          $right = Start-Process $env:PACKAGED_EXE -ArgumentList "--update-probe", $version -Wait -PassThru
+          if ($right.ExitCode -ne 0) { throw "probe refused its own version: $($right.ExitCode)" }
+          $wrong = Start-Process $env:PACKAGED_EXE -ArgumentList "--update-probe", "0.0.1" -Wait -PassThru
+          if ($wrong.ExitCode -ne 3) { throw "probe accepted another version: $($wrong.ExitCode)" }
+          $line = "dist/update-offer.txt"
+          $check = Start-Process $env:PACKAGED_EXE -ArgumentList "--check-updates", "stable", "--out", $line -Wait -PassThru
+          Get-Content $line
+          if (-not (Select-String -Path $line -Pattern 'automaticInstallationPossible=False' -Quiet)) { throw "a trusted update key is compiled in" }
+          if (Select-String -Path $line -Pattern 'offer=Installable' -Quiet) { throw "an update is installable without a trusted key" }
       # The command PSReadLine and Claude Code call, run the way the script runs
       # it: redirected UTF-8 input and output. The interactive PSReadLine check
       # needs a real console (tools/terminal-check.py pwsh, see docs/TESTING.md).
@@ -217,11 +245,67 @@ jobs:
           Get-Content $out
           Copy-Item $out dist/desktop-checks.txt
           exit $process.ExitCode
+      # A real update of a portable folder: the packaged app of this version is
+      # running, and a package built from the same source that reports a higher
+      # version takes over. That second package exists only for this step; it is
+      # moved out of dist and never uploaded.
+      - name: Update from this version to a newer package, on this throwaway runner
+        timeout-minutes: 20
+        shell: pwsh
+        run: |
+          $version = (Get-Content VERSION -Raw).Trim()
+          ./windows/scripts/package-release.ps1 -CheckVersion 99.0.0
+          if (-not (Test-Path dist/Baddel-99.0.0-windows-x64.zip)) { throw "the check package was not built" }
+          $newer = Join-Path $env:RUNNER_TEMP "Baddel-99.0.0-windows-x64.zip"
+          Move-Item dist/Baddel-99.0.0-windows-x64.zip $newer
+          Remove-Item dist/Baddel-99.0.0-windows-x64.zip.sha256
+          $tool = "windows/src/Baddel.WinCheck/bin/Release/net8.0-windows/baddel-wincheck.exe"
+          $out = Join-Path $env:RUNNER_TEMP "update-checks.txt"
+          $old = (Get-Item "dist/Baddel-$version-windows-x64.zip").FullName
+          # The package built earlier in this job, and uploaded, must not have been rebuilt.
+          $expected = ((Get-Content "$old.sha256") -split '  ')[0]
+          if ((Get-FileHash $old -Algorithm SHA256).Hash.ToLower() -ne $expected) { throw "the uploaded package changed" }
+          # Waits for the check tool itself, not for everything it started, and for
+          # at most eight minutes. If it does not finish, the stacks of the check
+          # tool and of every Baddel process are printed before they are ended.
+          $info = [System.Diagnostics.ProcessStartInfo]::new((Resolve-Path $tool).Path)
+          foreach ($argument in "--update-old", $old, "--update-new", $newer, "--out", $out) { $info.ArgumentList.Add($argument) }
+          $info.UseShellExecute = $false
+          $process = [System.Diagnostics.Process]::Start($info)
+          $finished = $process.WaitForExit(480000)
+          if (-not $finished) {
+            "The update check did not finish within eight minutes."
+            Get-CimInstance Win32_Process | Where-Object { $_.Name -in "Baddel.exe", "baddel-wincheck.exe" } |
+              ForEach-Object { "pid=$($_.ProcessId) parent=$($_.ParentProcessId) $($_.CommandLine)" }
+            dotnet tool install --global dotnet-stack | Out-Null
+            Get-Process baddel-wincheck, Baddel -ErrorAction SilentlyContinue | ForEach-Object {
+              "--- stacks of $($_.ProcessName) $($_.Id) ---"
+              & (Join-Path $env:USERPROFILE ".dotnet\tools\dotnet-stack.exe") report --process-id $_.Id
+            }
+            Get-Process baddel-wincheck, Baddel -ErrorAction SilentlyContinue | Stop-Process -Force
+          }
+          if (Test-Path "$out.trace") { "--- progress ---"; Get-Content "$out.trace" }
+          if (Test-Path $out) { "--- results ---"; Get-Content $out; Copy-Item $out dist/update-checks.txt }
+          if (-not $finished) { exit 1 }
+          exit $process.ExitCode
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: windows-desktop-check-results
-          path: dist/desktop-checks.txt
+          path: |
+            dist/desktop-checks.txt
+            dist/update-checks.txt
+          if-no-files-found: ignore
+      # The check tool as one self-contained file, so the same checks can be run
+      # on a Windows desktop that has no .NET SDK (see docs/TESTING.md).
+      - name: Publish the check tool
+        if: always()
+        run: dotnet publish windows/src/Baddel.WinCheck/Baddel.WinCheck.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=none -o dist/wincheck --nologo -v q
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: baddel-wincheck
+          path: dist/wincheck/baddel-wincheck.exe
           if-no-files-found: ignore
 
   # Prototype. Not a required check. The session is X11 under Xvfb with a

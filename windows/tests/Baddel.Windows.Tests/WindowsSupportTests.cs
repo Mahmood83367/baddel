@@ -10,6 +10,25 @@ namespace Baddel.Windows.Tests;
 
 public class WindowsSupportTests
 {
+    /// <summary>
+    /// Terminal windows are recognised by class, so a correction is refused there
+    /// before anything is read: their "text" is screen and scrollback.
+    /// </summary>
+    [Fact]
+    public void TerminalWindowsAreRecognisedByClass()
+    {
+        Assert.True(TerminalWindows.IsTerminalWindowClass("CASCADIA_HOSTING_WINDOW_CLASS"));
+        Assert.True(TerminalWindows.IsTerminalWindowClass("ConsoleWindowClass"));
+        Assert.True(TerminalWindows.IsTerminalWindowClass("mintty"));
+        Assert.True(TerminalWindows.IsTerminalWindowClass("consolewindowclass"));
+        Assert.False(TerminalWindows.IsTerminalWindowClass("Notepad"));
+        Assert.False(TerminalWindows.IsTerminalWindowClass("Chrome_WidgetWin_1"));
+        Assert.False(TerminalWindows.IsTerminalWindowClass(""));
+        Assert.False(TerminalWindows.IsTerminalWindowClass(null));
+        Assert.True(TerminalWindows.IsTerminalControlClass("TermControl"));
+        Assert.False(TerminalWindows.IsTerminalControlClass("RichEditD2DPT"));
+    }
+
     [Fact]
     public void EmbeddedLayoutsLoadAndConvert()
     {

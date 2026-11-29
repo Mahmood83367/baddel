@@ -5,12 +5,14 @@
 //   baddel-wincheck --dump-layouts <dir>
 //   baddel-wincheck --engine --out results.txt
 //   baddel-wincheck --e2e <path to Baddel.exe> --out results.txt [--notepad]
+//   baddel-wincheck --update-old <package.zip> --update-new <newer package.zip> --out results.txt
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Globalization;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -45,6 +47,9 @@ internal static class Program
     [DllImport("user32.dll")]
     private static extern bool IsWindowVisible(IntPtr window);
 
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool PostMessageW(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+
     [StructLayout(LayoutKind.Sequential)]
     private struct Rect
     {
@@ -55,6 +60,22 @@ internal static class Program
     {
         Lines.Add(line);
         if (outFile is not null) File.WriteAllLines(outFile, Lines, new UTF8Encoding(false));
+    }
+
+    /// <summary>
+    /// Progress with times, in a file of its own next to the results, so that a
+    /// check that stops responding shows where it stopped. Step names only.
+    /// </summary>
+    private static void Progress(string step)
+    {
+        if (outFile is null) return;
+        try
+        {
+            File.AppendAllText(outFile + ".trace", $"{DateTime.UtcNow:HH:mm:ss.fff} {step}{Environment.NewLine}", new UTF8Encoding(false));
+        }
+        catch (IOException)
+        {
+        }
     }
 
     private static void Check(string name, bool passed, string detail = "")
@@ -100,6 +121,7 @@ internal static class Program
             Log($"installedLayoutIds={string.Join(",", InputLanguageSwitcher.InstalledLayouts().Select(l => InputLanguageSwitcher.KlidOf(l) ?? "unknown"))}");
             if (Flag("--engine")) EngineChecks();
             if (Option("--e2e") is { } app) EndToEnd(app, Flag("--notepad"));
+            if (Option("--update-old") is { } oldPackage && Option("--update-new") is { } newPackage) UpdateChecks(oldPackage, newPackage);
         }
         catch (Exception exception)
         {
@@ -346,6 +368,17 @@ internal static class Program
                 AppCase(hotKey, "English typed as Arabic: layout switches to Arabic", "ugd;l", "عليكم", 5, 1, 0, "en", true, Script.Arabic, "00000401");
                 AppCase(hotKey, "Arabic typed as English: layout switches to English", "اثممخ", "hello", 5, 1, 0, "ar", true, Script.Latin, "00000409");
                 if (notepad) NotepadCase(hotKey);
+            });
+            // A terminal window in front, on a new installation (no shell integration
+            // has asked for the key) with the paste option on: the worst case for the
+            // desktop shortcut. Nothing may reach the terminal.
+            WithApp(appPath, new AppSettings { PasteFallback = true }, hotKey =>
+            {
+                TerminalCase(hotKey, "Classic console", "conhost.exe", Array.Empty<string>());
+                var windowsTerminal = (Environment.GetEnvironmentVariable("PATH") ?? string.Empty).Split(Path.PathSeparator)
+                    .Where(folder => folder.Length > 0).Select(folder => Path.Combine(folder, "wt.exe")).FirstOrDefault(File.Exists);
+                if (windowsTerminal is not null) TerminalCase(hotKey, "Windows Terminal", windowsTerminal, new[] { "-w", "new" });
+                else Log("SKIP Windows Terminal [wt.exe is not installed on this machine]");
             });
             // Settings are read from a throwaway folder, never from the real profile.
             WithApp(appPath, new AppSettings { ArabicLayout = "arabic-windows-102", Shortcut = "Ctrl+Shift+F9" }, hotKey =>
@@ -594,6 +627,296 @@ internal static class Program
                 {
                 }
             }
+            try
+            {
+                Directory.Delete(directory, true);
+            }
+            catch (Exception)
+            {
+            }
+        }
+    }
+
+    // A real update of a portable folder -----------------------------------------
+
+    private static SortedDictionary<string, string> Snapshot(string folder)
+    {
+        var result = new SortedDictionary<string, string>(StringComparer.Ordinal);
+        foreach (var entry in Directory.EnumerateFileSystemEntries(folder, "*", SearchOption.AllDirectories))
+        {
+            var relative = Path.GetRelativePath(folder, entry).Replace(Path.DirectorySeparatorChar, '/');
+            result[relative] = Directory.Exists(entry) ? "<folder>" : UpdateFile.Sha256(entry)?.Hex ?? "<unreadable>";
+        }
+        return result;
+    }
+
+    private static string VersionOf(string package)
+    {
+        var name = Path.GetFileName(package);
+        return name.StartsWith("Baddel-", StringComparison.Ordinal) && name.EndsWith("-windows-x64.zip", StringComparison.Ordinal)
+            ? name.Substring(7, name.Length - 7 - "-windows-x64.zip".Length)
+            : string.Empty;
+    }
+
+    private static InstallablePackage Describe(string zip, string version)
+    {
+        var digest = UpdateFile.Sha256(zip)!.Value;
+        var name = UpdatePackageKind.WindowsPortable.FileName(version);
+        return new InstallablePackage(
+            UpdatePackageKind.WindowsPortable, version, name, UpdateCheck.OfficialReleasePrefix + $"download/v{version}/{name}", digest.Size, digest.Hex,
+            UpdateCheck.OfficialReleasePrefix + $"tag/v{version}");
+    }
+
+    /// <summary>
+    /// Updates a real portable folder from one packaged version to a newer one,
+    /// the way the app does it, with the old version running throughout: unpack,
+    /// swap, ask the new program whether it starts, start it, and let it remove
+    /// the old files. Before that, the same with a "new version" that cannot
+    /// start, which must leave the folder exactly as it was.
+    ///
+    /// What this does not exercise is how the app decides to trust a download (the
+    /// signed manifest): the two packages are handed to it directly. It also ends
+    /// the old version itself where the app would exit on its own.
+    /// Everything happens in a throwaway folder with throwaway settings.
+    /// </summary>
+    private static void UpdateChecks(string oldZip, string newZip)
+    {
+        Log("-- a real update of a portable folder: the packaged old version running, the packaged new one taking over --");
+        if (Process.GetProcessesByName("Baddel").Length > 0)
+        {
+            Check("app not already running", false, "close Baddel first");
+            return;
+        }
+        var oldVersion = VersionOf(oldZip);
+        var newVersion = VersionOf(newZip);
+        var older = SemanticVersion.Parse(oldVersion);
+        var newer = SemanticVersion.Parse(newVersion);
+        if (older is null || newer is null || older.CompareTo(newer) >= 0)
+        {
+            Check("two packages, the second one newer", false, $"old={oldVersion} new={newVersion}");
+            return;
+        }
+        Log($"oldVersion={oldVersion} newVersion={newVersion}");
+        var root = Path.Combine(Path.GetTempPath(), "baddel-update-check-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+        var settings = Path.Combine(root, "settings");
+        var updates = Path.Combine(settings, "Updates");
+        var folder = Path.Combine(root, "Baddel");
+        var started = new List<Process>();
+        Process StartApp(string arguments)
+        {
+            var info = new ProcessStartInfo(Path.Combine(folder, "Baddel.exe"), arguments) { UseShellExecute = false, WorkingDirectory = folder };
+            info.Environment["BADDEL_SETTINGS_DIR"] = settings;
+            info.Environment.Remove("DOTNET_ROOT");
+            var process = Process.Start(info)!;
+            started.Add(process);
+            return process;
+        }
+        try
+        {
+            Directory.CreateDirectory(updates);
+            ZipFile.ExtractToDirectory(oldZip, Path.Combine(root, "unpacked"));
+            Directory.Move(Directory.GetDirectories(Path.Combine(root, "unpacked")).Single(), folder);
+            // Things in the same folder that are not Baddel's, some with names an updater might use.
+            File.WriteAllText(Path.Combine(folder, "my-notes.txt"), "mine");
+            Directory.CreateDirectory(Path.Combine(folder, ".baddel-update"));
+            File.WriteAllText(Path.Combine(folder, ".baddel-update", "keep.txt"), "mine");
+            File.WriteAllText(Path.Combine(folder, ".baddel-write-check"), "mine");
+            var settingsText = new AppSettings { Shortcut = "Ctrl+Shift+F9" }.Serialize();
+            File.WriteAllText(Path.Combine(settings, "settings.json"), settingsText);
+            var before = Snapshot(folder);
+            var packageFile = Path.Combine(updates, UpdatePackageKind.WindowsPortable.FileName(newVersion));
+
+            // A package of the new version whose program is not a program.
+            var brokenRoot = Path.Combine(root, "broken");
+            ZipFile.ExtractToDirectory(newZip, brokenRoot);
+            var brokenFolder = Directory.GetDirectories(brokenRoot).Single();
+            File.WriteAllText(Path.Combine(brokenFolder, "Baddel.exe"), "this is not a program");
+            var brokenHash = UpdateFile.Sha256(Path.Combine(brokenFolder, "Baddel.exe"))!.Value.Hex;
+            var sums = Path.Combine(brokenFolder, DirectorySwap.ChecksumsName);
+            File.WriteAllText(sums, string.Join("\n", File.ReadAllLines(sums).Select(line => line.EndsWith("  Baddel.exe", StringComparison.Ordinal) ? brokenHash + "  Baddel.exe" : line)) + "\n");
+            var brokenZip = Path.Combine(root, UpdatePackageKind.WindowsPortable.FileName(newVersion));
+            ZipFile.CreateFromDirectory(brokenFolder, brokenZip, CompressionLevel.Fastest, includeBaseDirectory: true);
+
+            Progress("start old version");
+            var old = StartApp(string.Empty);
+            Thread.Sleep(3000);
+            Check("the old version is running from the folder", !old.HasExited);
+            Check("its probe answers with the old version", RunProbe(folder, oldVersion) == 0 && RunProbe(folder, newVersion) == 3);
+
+            Progress("install broken package");
+            File.Copy(brokenZip, packageFile, overwrite: true);
+            var refused = PortableInstaller.Install(folder, updates, packageFile, Describe(brokenZip, newVersion), UpdateChannel.Stable, oldVersion, start: false);
+            Progress("broken package returned");
+            var afterRefusal = Snapshot(folder);
+            Check(
+                "a new version that does not start: reported, and the folder is exactly as before",
+                refused is not null && afterRefusal.SequenceEqual(before) && !old.HasExited,
+                $"reported={refused is not null} entriesBefore={before.Count} entriesAfter={afterRefusal.Count} oldStillRunning={!old.HasExited}");
+
+            Progress("install new package");
+            File.Copy(newZip, packageFile, overwrite: true);
+            var error = PortableInstaller.Install(folder, updates, packageFile, Describe(newZip, newVersion), UpdateChannel.Stable, oldVersion, start: false);
+            Progress("new package returned");
+            Check("unpacked, swapped and probed while the old version is running", error is null && !old.HasExited, $"refused={error is not null}");
+            Check("the program in the folder now answers as the new version", RunProbe(folder, newVersion) == 0 && RunProbe(folder, oldVersion) == 3);
+            Check("the old files are set aside, not deleted, until the new version has started",
+                Directory.GetDirectories(folder, PortableUpdate.WorkFolderPrefix + "*").Length == 1 && File.Exists(Path.Combine(updates, UpdateState.RecordName)));
+
+            Progress("start new version");
+            var next = StartApp("--after-update");
+            Thread.Sleep(2500);
+            Check("the new version waits while the old one is still there", !next.HasExited && !old.HasExited);
+            // In the app the old version exits by itself at this point.
+            Progress("end old version");
+            old.Kill();
+            old.WaitForExit(5000);
+            var deadline = Environment.TickCount64 + 25000;
+            bool Cleaned() => Directory.GetDirectories(folder, PortableUpdate.WorkFolderPrefix + "*").Length == 0 && !Directory.EnumerateFiles(updates).Any();
+            while (!Cleaned() && Environment.TickCount64 < deadline) Thread.Sleep(250);
+            Check("the new version started, removed the old files, and left nothing in the updates folder",
+                !next.HasExited && Cleaned(),
+                $"newRunning={!next.HasExited} workFolders={Directory.GetDirectories(folder, PortableUpdate.WorkFolderPrefix + "*").Length} updateFiles={Directory.EnumerateFiles(updates).Count()}");
+
+            Progress("compare folder");
+            var after = Snapshot(folder);
+            var expectedFolder = Path.Combine(root, "expected");
+            ZipFile.ExtractToDirectory(newZip, expectedFolder);
+            var expected = Snapshot(Directory.GetDirectories(expectedFolder).Single());
+            Check("every file of the new package is installed unchanged", expected.All(entry => after.TryGetValue(entry.Key, out var hash) && hash == entry.Value),
+                $"packageEntries={expected.Count}");
+            Check("files and folders that are not Baddel's are exactly as before",
+                new[] { "my-notes.txt", ".baddel-update", ".baddel-update/keep.txt", ".baddel-write-check" }.All(name => after.TryGetValue(name, out var hash) && hash == before[name])
+                && after.Count == expected.Count + 4,
+                $"entries={after.Count}");
+            Check("the settings are untouched", File.ReadAllText(Path.Combine(settings, "settings.json")) == settingsText);
+        }
+        finally
+        {
+            Progress("clean up");
+            foreach (var process in started)
+            {
+                try
+                {
+                    if (!process.HasExited) process.Kill();
+                    process.WaitForExit(3000);
+                    process.Dispose();
+                }
+                catch (Exception)
+                {
+                }
+            }
+            Thread.Sleep(500);
+            try
+            {
+                Directory.Delete(root, true);
+            }
+            catch (Exception)
+            {
+            }
+            Progress("done");
+        }
+    }
+
+    private static int RunProbe(string folder, string version)
+    {
+        Progress("probe " + version);
+        using var process = Process.Start(new ProcessStartInfo(Path.Combine(folder, "Baddel.exe"), "--update-probe " + version) { UseShellExecute = false, CreateNoWindow = true })!;
+        if (!process.WaitForExit(30000))
+        {
+            process.Kill();
+            return -1;
+        }
+        return process.ExitCode;
+    }
+
+    /// <summary>
+    /// Opens a terminal window of its own, running a PowerShell that reads two
+    /// lines and writes them to a file. The check types the same three letters on
+    /// both lines; on the second it also presses Baddel's shortcut, once and then
+    /// twice quickly, before Enter. If the shortcut put anything on the command
+    /// line, pasted, deleted or submitted, the two lines differ. The typing and the
+    /// Enter are this check's own; Baddel must do nothing at all.
+    /// </summary>
+    private static void TerminalCase(HotKey hotKey, string label, string host, string[] hostArguments)
+    {
+        var id = Guid.NewGuid().ToString("N").Substring(0, 8);
+        var title = "BADDEL-TERM-" + id;
+        var directory = Path.Combine(Path.GetTempPath(), "baddel-term-" + id);
+        Directory.CreateDirectory(directory);
+        var output = Path.Combine(directory, "lines.txt");
+        var script = "$host.UI.RawUI.WindowTitle = '" + title + "'; Write-Host 'hgsghl ugd;l BADDEL-SENTINEL'; "
+            + "$a = Read-Host; $b = Read-Host; [IO.File]::WriteAllText('" + output.Replace("'", "''") + "', '[' + $a + '][' + $b + ']')";
+        var info = new ProcessStartInfo(host) { UseShellExecute = false };
+        foreach (var argument in hostArguments) info.ArgumentList.Add(argument);
+        foreach (var argument in new[] { "powershell.exe", "-NoProfile", "-NoLogo", "-EncodedCommand", Convert.ToBase64String(Encoding.Unicode.GetBytes(script)) })
+        {
+            info.ArgumentList.Add(argument);
+        }
+        var window = IntPtr.Zero;
+        try
+        {
+            using var started = Process.Start(info);
+            var deadline = Environment.TickCount64 + 25000;
+            while (window == IntPtr.Zero && Environment.TickCount64 < deadline)
+            {
+                Thread.Sleep(250);
+                window = FindWindowW(null, title);
+            }
+            if (window == IntPtr.Zero || !EnsureForeground(window))
+            {
+                Check(label + ": its window is in front", false, window == IntPtr.Zero ? "window-not-found" : "not-foreground");
+                return;
+            }
+            Thread.Sleep(1500);
+            Check(label + ": recognised as a terminal window", TerminalWindows.ForegroundIsTerminal(), $"class={ForegroundWindow.ClassName()}");
+            // What the app does: ask for the focused field of the window in front.
+            Check(label + ": the app's focus lookup offers no field", new FocusProvider { Paster = new ClipboardPaster() }.FocusedField() is null);
+            // And looked at directly, past that first refusal, with the paste option on:
+            // whatever control has the focus inside is not an editable field.
+            var inner = new FocusProvider(window) { Paster = new ClipboardPaster() }.FocusedField();
+            Check(label + ": the control inside is not accepted as an editable field either", inner is null || !inner.IsEditableText,
+                $"control={inner?.GetType().Name ?? "none"}");
+
+            void Type(params Keys[] keys)
+            {
+                foreach (var key in keys)
+                {
+                    InputSender.PressHotKey(new HotKey(default, key));
+                    Thread.Sleep(80);
+                }
+            }
+            Type(Keys.I, Keys.G, Keys.M, Keys.Enter);
+            Thread.Sleep(500);
+            Type(Keys.I, Keys.G, Keys.M);
+            Thread.Sleep(400);
+            InputSender.PressHotKey(hotKey);
+            Thread.Sleep(1000);
+            InputSender.PressHotKey(hotKey);
+            Thread.Sleep(120);
+            InputSender.PressHotKey(hotKey);
+            Thread.Sleep(1500);
+            var stillInFront = GetForegroundWindow() == window;
+            Type(Keys.Enter);
+            deadline = Environment.TickCount64 + 8000;
+            while (!File.Exists(output) && Environment.TickCount64 < deadline) Thread.Sleep(200);
+            Thread.Sleep(300);
+            var lines = File.Exists(output) ? File.ReadAllText(output) : string.Empty;
+            var parts = lines.Length >= 4 ? lines.Substring(1, lines.Length - 2).Split("][") : Array.Empty<string>();
+            var untouched = parts.Length == 2 && parts[0].Length == 3 && parts[0] == parts[1];
+            Check(
+                label + ": one press and a double press leave the typed command line exactly as it was",
+                untouched && stillInFront,
+                $"linesRead={parts.Length} typedLength={(parts.Length > 0 ? parts[0].Length : -1)} afterShortcutLength={(parts.Length > 1 ? parts[1].Length : -1)} stillInFront={stillInFront}");
+        }
+        catch (Exception exception)
+        {
+            Check(label + ": the shortcut changes nothing", false, exception.GetType().Name);
+        }
+        finally
+        {
+            // WM_CLOSE to the window this check opened; harmless if it has closed itself.
+            if (window != IntPtr.Zero) PostMessageW(window, 0x0010, IntPtr.Zero, IntPtr.Zero);
+            Thread.Sleep(500);
             try
             {
                 Directory.Delete(directory, true);
