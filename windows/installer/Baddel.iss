@@ -82,8 +82,8 @@ Source: "{#SourceDir}\SHA256SUMS.txt"; DestDir: "{app}"; Flags: ignoreversion
 Name: "{userprograms}\Baddel"; Filename: "{app}\Baddel.exe"; Comment: "Fix text typed with the wrong keyboard layout"
 
 [Run]
-Filename: "{app}\Baddel.exe"; Parameters: "--start-at-sign-in on"; Tasks: startatsignin; Flags: runhidden waituntilterminated
-Filename: "{app}\Baddel.exe"; Parameters: "--start-at-sign-in off-if-this-copy"; Tasks: not startatsignin; Flags: runhidden waituntilterminated
+Filename: "{app}\Baddel.exe"; Parameters: "--start-at-sign-in on"; Check: StartAtSignInWanted; Flags: runhidden waituntilterminated
+Filename: "{app}\Baddel.exe"; Parameters: "--start-at-sign-in off-if-this-copy"; Check: not StartAtSignInWanted; Flags: runhidden waituntilterminated
 Filename: "{app}\Baddel.exe"; Description: "Open Baddel"; Flags: postinstall nowait skipifsilent
 
 [UninstallRun]
@@ -92,15 +92,42 @@ Filename: "{app}\Baddel.exe"; Parameters: "--start-at-sign-in off-if-this-copy";
 [Code]
 const
   RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
+var
+  WasOn: Boolean;
+  Preselected: Boolean;
 
-{ The option starts ticked when Baddel already starts at sign-in, so upgrading never
-  turns it off unless the user unticks it. }
-procedure InitializeWizard;
+function InitializeSetup(): Boolean;
+begin
+  { Whether Baddel already starts at sign-in, for this or another copy. }
+  WasOn := RegValueExists(HKEY_CURRENT_USER, RunKey, 'Baddel');
+  Result := True;
+end;
+
+function ExplicitTasks(): Boolean;
 var
   Tail: String;
 begin
-  { An explicit /TASKS or /MERGETASKS on the command line decides instead. }
   Tail := Uppercase(GetCmdTail);
-  if (Pos('/TASKS=', Tail) = 0) and (Pos('/MERGETASKS=', Tail) = 0) and RegValueExists(HKEY_CURRENT_USER, RunKey, 'Baddel') then
-    WizardSelectTasks('startatsignin');
+  Result := (Pos('/TASKS=', Tail) > 0) or (Pos('/MERGETASKS=', Tail) > 0);
+end;
+
+{ In the wizard the option starts ticked when Baddel already starts at sign-in, so
+  upgrading never turns it off unless the user unticks it. }
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if (CurPageID = wpSelectTasks) and not Preselected then
+  begin
+    Preselected := True;
+    if WasOn and not ExplicitTasks() then
+      WizardSelectTasks('startatsignin');
+  end;
+end;
+
+{ A silent install keeps the current state unless /TASKS or /MERGETASKS says otherwise. }
+function StartAtSignInWanted(): Boolean;
+begin
+  if WizardSilent() and not ExplicitTasks() then
+    Result := WasOn
+  else
+    Result := WizardIsTaskSelected('startatsignin');
 end;
