@@ -5,6 +5,40 @@ means the check produced the expected text or the expected refusal; nothing
 here is inferred. The first part covers what 0.2.0 added; the sections after
 it are the 0.1.0 record, which still applies.
 
+## Windows and Linux parity: sign-in and upgrades, combined (not yet released)
+
+The installer, start at sign-in, clipboard history, Linux Settings and in-app
+updates together, on one branch. Update checks use TEST builds that trust a
+disposable key made for the run and thrown away with it; no production key
+exists. "Signed" below means the update manifest, signed with that disposable
+key; no Windows file is Authenticode-signed.
+
+**How start at sign-in was checked.** Every sign-in check was automated. None
+used a person's interactive sign-in on either system.
+
+| Sign-in check | How | Where |
+|---|---|---|
+| Windows: the installer's option and Settings write exactly one `Run` value naming the installed `Baddel.exe`; off removes it; Windows' Startup apps mark is reported and cleared | Automated (`installer-check.ps1`) | GitHub-hosted Windows desktop in CI; win-runner-01 (Windows 11 Pro 26200) over SSH, no interactive session |
+| Windows: a silent upgrade keeps it off when off and on (once) when on; an in-app update through Setup keeps it on | Automated (`installer-check.ps1`, `update-e2e-check.ps1`) | CI |
+| Windows: the `Run` command, started the way Windows starts it at sign-in, starts the installed Baddel, one process | Automated: the command line run by `cmd /c start`, not a real sign-in | CI |
+| Windows: signing out and in on a person's desktop | **Not done** (needs that account's interactive sign-in) | |
+| Linux: Baddel Settings and `install.sh` write `~/.config/autostart/app.baddel.Baddel.desktop`; unticking removes it | Automated (`settings-check.sh`, `install-check.sh`) | CI, X11 (Xvfb) and headless sway |
+| Linux: a new X11 session (new D-Bus, display, runtime folder) runs the autostart entries as a sign-in does (`dex --autostart`), and Baddel starts | Automated, a stand-in for the display manager | CI |
+| Linux: the entry survives a `.deb` upgrade and a per-user in-app update, pointing at the same launcher | Automated (`install-check.sh`, `update-e2e-check.sh`) | CI; the per-user update also in a local Ubuntu 24.04 container (arm64 check build) |
+| Linux: a display-manager login on a real desktop | **Not done** | |
+
+**Upgrades that keep the user's state.**
+
+| Check | Result |
+|---|---|
+| Windows, installed 97.0.0 with start at sign-in on, clipboard history on with its own shortcut (`Ctrl+Shift+H`) and a recorded synthetic copy, updated in the app to 98.0.0 through the verified Setup.exe: Baddel reopened as 98.0.0, start at sign-in on once, the history setting and shortcut kept, the earlier entry still there, new copies recorded | See the run below |
+| Windows, the same installed copy reports `updateWith=setup inPlace=no` and a portable copy `updateWith=zip inPlace=yes`; an installed copy refuses any package that is not its installer | See the run below |
+| Linux, per-user 97.0.0 with start at sign-in on and clipboard history on with its own shortcut, updated through the Baddel Updates window: 98.0.0 running, the launcher `~/.local/bin/baddel` and the Baddel Settings entry present, `clipboard.json` byte-identical, start at sign-in on | Passed locally (18 checks); see the run below for CI |
+| Linux `.deb`: the verified 98.0.0 package handed to PackageKit (`pkcon install-local`, a stand-in that records the call), and without PackageKit only the `sudo apt install` command shown | See the run below |
+
+Not verified: a real PackageKit/polkit approval dialog, a real sign-in on
+either system, and these flows on a person's own desktop.
+
 ## Linux: Baddel Settings, start at sign-in, history shortcut (not yet released)
 
 `linux/scripts/settings-check.sh`, in three throwaway sessions that share one

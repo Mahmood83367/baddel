@@ -209,10 +209,10 @@ suites, password managers), and other distributions.
 
 ### Not in this version on Linux
 
-- Everything listed for macOS above.
+- Everything listed for macOS above, except the shortcut, which can be changed
+  (on X11) in Baddel Settings.
 - Recording on GNOME's Wayland session (not offered by GNOME).
 - A shortcut held by Baddel itself on Wayland (bind the command instead).
-- (Windows is described below.)
 
 ## Windows
 

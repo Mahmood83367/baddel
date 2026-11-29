@@ -110,6 +110,13 @@ $server = Start-Process python -ArgumentList "-m", "http.server", "$port", "--bi
 $env:BADDEL_UPDATE_TEST_ORIGIN = "http://127.0.0.1:$port"
 $env:BADDEL_SETTINGS_DIR = Join-Path $root "settings"
 New-Item -ItemType Directory -Force $env:BADDEL_SETTINGS_DIR | Out-Null
+# Clipboard history on, with a shortcut of the user's own, in throwaway folders.
+$env:BADDEL_CLIPBOARD_DIR = Join-Path $root "clipboard"
+$settingsFile = Join-Path $env:BADDEL_SETTINGS_DIR "settings.json"
+[IO.File]::WriteAllText($settingsFile, '{ "ClipboardHistory": true, "ClipboardShortcut": "Ctrl+Shift+H" }')
+$historyFile = Join-Path $env:BADDEL_CLIPBOARD_DIR "history.json"
+function Recorded([string]$text) { (Test-Path $historyFile) -and (Get-Content $historyFile -Raw -Encoding utf8).Contains($text) }
+function Setting([string]$name) { (Get-Content $settingsFile -Raw | ConvertFrom-Json).$name }
 $runKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
 $savedRun = (Get-ItemProperty $runKey -Name Baddel -ErrorAction SilentlyContinue).Baddel
 $installDir = Join-Path $env:LOCALAPPDATA "Programs\Baddel"
@@ -130,6 +137,8 @@ try {
   Start-Process $installedExe -ArgumentList "--check-updates stable --out `"$line`"" -Wait -WindowStyle Hidden | Out-Null
   Check "it is a TEST build that can install, and is offered the installer" ((Get-Content $line -Raw) -match "testBuild=True" -and (Get-Content $line -Raw) -match "offer=Installable" -and (Get-Content $line -Raw) -match "install=possible updateWith=setup inPlace=no") (Get-Content $line -Raw).Trim()
   StartBaddel $installedExe
+  Set-Clipboard -Value "baddel-update-check before the update"
+  Check "clipboard history is on in 97.0.0 and records a synthetic copy" ([bool](WaitFor { Recorded "baddel-update-check before the update" } 15))
 
   # Refusals first: nothing may change.
   $cases = @(
@@ -157,6 +166,10 @@ try {
   Check "the installer updated the installed copy" ([bool](WaitFor { (Get-ItemProperty $uninstallKey -ErrorAction SilentlyContinue).DisplayVersion -eq "98.0.0" } 120))
   Check "and Baddel was opened again, as the new version" ([bool](WaitFor { (Running $installedExe) -and (Probe $installedExe "98.0.0") } 60))
   Check "start at sign-in is still on, once" ((Get-ItemProperty $runKey).Baddel -eq "`"$installedExe`"")
+  Check "clipboard history is still on, with the user's own shortcut" ((Setting "ClipboardHistory") -eq $true -and (Setting "ClipboardShortcut") -eq "Ctrl+Shift+H") "$(Get-Content $settingsFile -Raw)"
+  Check "the entry recorded before the update is still in the history" (Recorded "baddel-update-check before the update")
+  Set-Clipboard -Value "baddel-update-check after the update"
+  Check "and 98.0.0 records new copies" ([bool](WaitFor { Recorded "baddel-update-check after the update" } 15))
   Check "the downloaded installer and the update record are removed after the new version started" ([bool](WaitFor { -not (Get-ChildItem (Join-Path $env:BADDEL_SETTINGS_DIR "Updates") -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne "work.json" }) } 20))
   Get-Process Baddel -ErrorAction SilentlyContinue | Stop-Process -Force
   Start-Process (Join-Path $installDir "unins000.exe") -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART" -Wait | Out-Null

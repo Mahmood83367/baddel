@@ -64,6 +64,12 @@ check "the old TEST version is installed for this user" "$("$BADDEL" --version |
 check "it is a TEST build that can install updates" "$("$BADDEL" --check-updates stable | tail -1)" "automaticInstallationPossible=True testBuild=True"
 check "start at sign-in is turned on for the check" "$("$BADDEL" --autostart enable | head -1)" "startAtLogin=on"
 AUTOSTART_ENTRY="$HOME/.config/autostart/app.baddel.Baddel.desktop"
+# Settings of the user's own: clipboard history on, a history shortcut of their choice.
+mkdir -p "$HOME/.config/baddel"; chmod 700 "$HOME/.config/baddel"
+printf '{"Record":true,"Shortcut":"Ctrl+Alt+h"}' > "$HOME/.config/baddel/clipboard.json"; chmod 600 "$HOME/.config/baddel/clipboard.json"
+SETTINGS_SUM=$(sha256sum "$HOME/.config/baddel/clipboard.json" | cut -d' ' -f1)
+SETTINGS_ENTRY="$HOME/.local/share/applications/app.baddel.Settings.desktop"
+check "the per-user installation has its launcher and Baddel Settings menu entry" "$(test -L "$BADDEL" && test -f "$SETTINGS_ENTRY" && echo yes)" yes
 "$BADDEL" > "$HOME/baddel.log" 2>&1 &
 for _ in $(seq 1 50); do grep -q "status=ready" "$HOME/baddel.log" 2>/dev/null && break; sleep 0.1; done
 check "and running" "$(grep -c 'status=ready' "$HOME/baddel.log")" 1
@@ -131,6 +137,10 @@ check "the installed program is 98.0.0" "$("$HOME/.local/opt/baddel/baddel" --ve
 check "and it is the one running" "$(pgrep -fc "^$HOME/.local/opt/baddel/baddel$" || true)" 1
 check "start at sign-in is still on after the update, pointing at the same launcher" \
   "$("$BADDEL" --autostart status | head -1) $(grep '^Exec=' "$AUTOSTART_ENTRY")" "startAtLogin=on Exec=$HOME/.local/bin/baddel"
+check "the clipboard history setting and its shortcut are unchanged after the update" "$(sha256sum "$HOME/.config/baddel/clipboard.json" | cut -d' ' -f1)" "$SETTINGS_SUM"
+check "the launcher still starts the installed 98.0.0, and Baddel Settings is still in the menu" \
+  "$("$BADDEL" --version | head -1) $(readlink -f "$BADDEL") $(grep -c '^Exec=.*--settings' "$SETTINGS_ENTRY")" \
+  "Baddel 98.0.0 (Linux prototype) $HOME/.local/opt/baddel/baddel 1"
 check "now up to date" "$("$BADDEL" --update stable --yes | tail -1)" "Baddel is up to date. You have 98.0.0; the newest is 98.0.0."
 check "nothing is left in the updates folder" "$(ls -A "$HOME/.local/state/baddel/updates" 2>/dev/null | grep -v '^staged$' | wc -l | tr -d ' ')" 0
 

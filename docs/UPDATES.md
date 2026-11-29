@@ -219,10 +219,15 @@ Only then:
     refused until the earlier one is finished or undone.
   - When the old version is put back, a file is taken out only if it still is
     the file the update put there.
-- **Linux, `.deb`.** `baddel --update` downloads and verifies the new `.deb`
-  and prints the `sudo apt install <file>` command. Baddel never runs the
-  package manager and never asks for root: the installed files belong to the
-  package.
+- **Linux, `.deb`.** `baddel --update` (or the Baddel Updates window)
+  downloads and verifies the new `.deb`, checks it once more, and hands that
+  file to PackageKit with `pkcon --noninteractive install-local <file>`.
+  PackageKit and polkit decide whether an administrator's approval is needed
+  and ask for it in their own dialog; the package manager installs the files,
+  which stay owned by the package. Where `pkcon` is not available, Baddel
+  installs nothing and shows the command `sudo apt install <file>` to run.
+  Baddel never runs `sudo`, never runs anything as root itself and never
+  writes into `/opt/baddel` or `/usr`.
 - **Linux, `install.sh`.** `baddel --update` unpacks the verified archive,
   checks its inner checksums, copies the installed files aside, and runs the
   new version's own `install.sh`. If that fails, or what is installed
