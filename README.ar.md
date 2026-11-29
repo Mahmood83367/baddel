@@ -121,6 +121,12 @@ sudo apt install ./baddel_0.3.0_amd64.deb
 
 يبقى السجل على جهازك ويحفظ حتى 100 عنصر حديث. استخدم **Clear Recent** لمسح العناصر الحديثة، أو **Delete** لحذف نسخة ملف محفوظة.
 
+**Windows** (ابتداءً من الإصدار القادم)
+
+1. افتح **Clipboard History…** من رمز بدّل بجانب الساعة، أو اضغط `Alt+Shift+V`، ثم فعّل الخيار **Keep clipboard history on this computer**.
+2. انسخ كالمعتاد، ثم ابحث عن العنصر واختر **Copy** والصقه باستخدام `Ctrl+V`. وتعمل الخيارات **Keep File Copy** و**Delete** و**Clear Recent** كما على macOS.
+3. يُحفظ السجل في المجلد `%LOCALAPPDATA%\Baddel\Clipboard`، ولا يستطيع قراءته إلا حسابك. ولا تُسجَّل النسخ التي يصنّفها البرنامج المصدر بأنها لا تُحفظ في سجل الحافظة، كما تفعل برامج إدارة كلمات المرور. أما سجل الحافظة الخاص بـWindows ‏(`Win+V`) فمستقل عن سجل بدّل.
+
 **Linux** (نسخة تجريبية، ابتداءً من الإصدار 0.3.0)
 
 1. افتح **Baddel Clipboard History** من قائمة التطبيقات، أو شغّل الأمر `baddel --clipboard-history`، ثم فعّل الخيار **Keep clipboard history on this computer**.

@@ -257,10 +257,6 @@ jobs:
           Get-Content $out
           Copy-Item $out dist/desktop-checks.txt
           exit $process.ExitCode
-      # A real update of a portable folder: the packaged app of this version is
-      # running, and a package built from the same source that reports a higher
-      # version takes over. That second package exists only for this step; it is
-      # moved out of dist and never uploaded.
       # The installer on this runner's account: a portable copy migrated, one process,
       # start at sign-in, an upgrade to a newer installer built from the same source
       # (version 98.0.0, never uploaded), and an uninstall that keeps the user's things.
@@ -284,6 +280,27 @@ jobs:
           name: windows-installer-upgrade-check-TEST-ONLY
           path: dist/test-only/
           if-no-files-found: ignore
+      # Clipboard history in the packaged app, in this desktop session, with throwaway
+      # settings and history and only synthetic text, images and files.
+      - name: Clipboard history in the packaged app
+        timeout-minutes: 15
+        shell: pwsh
+        run: |
+          $tool = (Resolve-Path "windows/src/Baddel.WinCheck/bin/Release/net8.0-windows/baddel-wincheck.exe").Path
+          $out = Join-Path $env:RUNNER_TEMP "clipboard-checks.txt"
+          $info = [System.Diagnostics.ProcessStartInfo]::new($tool)
+          foreach ($argument in "--clipboard", $env:PACKAGED_EXE, "--out", $out) { $info.ArgumentList.Add($argument) }
+          $info.UseShellExecute = $false
+          $process = [System.Diagnostics.Process]::Start($info)
+          $finished = $process.WaitForExit(600000)
+          if (-not $finished) { Get-Process baddel-wincheck, Baddel -ErrorAction SilentlyContinue | Stop-Process -Force }
+          if (Test-Path $out) { Get-Content $out; Copy-Item $out dist/clipboard-checks.txt }
+          if (-not $finished) { "The clipboard check did not finish within ten minutes."; exit 1 }
+          exit $process.ExitCode
+      # A real update of a portable folder: the packaged app of this version is
+      # running, and a package built from the same source that reports a higher
+      # version takes over. That second package exists only for this step; it is
+      # moved out of dist and never uploaded.
       - name: Update from this version to a newer package, on this throwaway runner
         timeout-minutes: 20
         shell: pwsh
@@ -331,6 +348,7 @@ jobs:
             dist/desktop-checks.txt
             dist/update-checks.txt
             dist/installer-checks.txt
+            dist/clipboard-checks.txt
           if-no-files-found: ignore
       # The check tool as one self-contained file, so the same checks can be run
       # on a Windows desktop that has no .NET SDK (see docs/TESTING.md).

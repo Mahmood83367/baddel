@@ -151,7 +151,7 @@ internal static class Program
     /// </summary>
     private static int ClipboardCommand(string? action)
     {
-        var store = new Clipboard.ClipboardStore(Clipboard.ClipboardStore.DefaultRoot);
+        var store = new ClipboardStore(ClipboardStore.DefaultRoot);
         switch (action)
         {
             case "on" or "off":

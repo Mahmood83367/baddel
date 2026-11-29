@@ -28,6 +28,8 @@ internal sealed class SettingsForm : Form
     private readonly CheckBox startAtSignIn = new() { Text = "Start Baddel when you sign in to Windows", AutoSize = true };
     private readonly Label startAtSignInStatus = new() { AutoSize = true, ForeColor = SystemColors.GrayText, MaximumSize = new System.Drawing.Size(520, 0) };
     private bool updatingStartAtSignIn;
+    private readonly TextBox historyShortcutBox = new() { Width = 260, ReadOnly = true, AccessibleName = "Clipboard History shortcut" };
+    private readonly Label historyShortcutStatus = new() { AutoSize = true, ForeColor = SystemColors.GrayText };
     private readonly AppSettings working;
     private HotKey activeHotKey;
 
@@ -106,6 +108,11 @@ internal sealed class SettingsForm : Form
             AutoSize = true,
             ForeColor = SystemColors.GrayText,
         });
+        historyShortcutBox.Text = string.IsNullOrEmpty(working.ClipboardShortcut) ? "None" : working.ClipboardShortcut;
+        historyShortcutStatus.Text = "Click the box and press a new shortcut; Backspace for none.";
+        historyShortcutBox.KeyDown += HistoryShortcutKeyDown;
+        Row("Clipboard History:", historyShortcutBox);
+        Row(string.Empty, historyShortcutStatus);
         Row("Updates:", channelBox);
         Row(string.Empty, autoCheck);
         Row(string.Empty, autoDownload);
@@ -149,6 +156,32 @@ internal sealed class SettingsForm : Form
             MessageBox.Show(this, "Windows did not accept the change.", "Baddel", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
         RefreshStartAtSignIn();
+    }
+
+    /// <summary>The Clipboard History shortcut: any usable combination other than the correction shortcut.</summary>
+    private void HistoryShortcutKeyDown(object? sender, KeyEventArgs e)
+    {
+        e.SuppressKeyPress = true;
+        e.Handled = true;
+        if (e.KeyCode is Keys.Back or Keys.Delete && e.Modifiers == Keys.None)
+        {
+            working.ClipboardShortcut = string.Empty;
+            historyShortcutBox.Text = "None";
+            historyShortcutStatus.Text = "No shortcut. Open Clipboard History from Baddel's icon.";
+            Apply();
+            return;
+        }
+        var candidate = HotKey.FromKeyEvent(e.KeyData);
+        if (!candidate.IsValid) return;
+        if (candidate == activeHotKey)
+        {
+            historyShortcutStatus.Text = "That is the correction shortcut. Choose another one.";
+            return;
+        }
+        working.ClipboardShortcut = candidate.ToString();
+        historyShortcutBox.Text = candidate.ToString();
+        historyShortcutStatus.Text = $"Clipboard History opens with {candidate}.";
+        Apply();
     }
 
     /// <summary>Says plainly when a chosen layout is not installed, since Baddel will then not switch to it.</summary>
