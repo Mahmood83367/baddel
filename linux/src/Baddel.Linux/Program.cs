@@ -31,6 +31,18 @@ internal static class Program
 
         switch (args.FirstOrDefault())
         {
+            // Clipboard history: a window, a recorder process and a switch. None of them is
+            // part of the text correction, and the correction never reads the clipboard.
+            case "--clipboard-history":
+                return Clipboard.HistoryWindow.Run(args);
+            case "--clipboard-monitor":
+                return Clipboard.ClipboardMonitor.Run(args);
+            case "--clipboard":
+                return ClipboardCommand(args.ElementAtOrDefault(1));
+            case "--clipboard-offer":
+                // For the checks: puts TYPE FILE pairs on a Wayland clipboard through
+                // data-control and serves them until something else is copied.
+                return ClipboardOffer(args.Skip(1).ToList());
             case "--version":
                 Console.WriteLine($"Baddel {Version} (Linux prototype)\n{Copyright}\nReleased under the MIT License.");
                 return 0;
@@ -44,6 +56,8 @@ internal static class Program
                     + "baddel --autostart status|enable|disable   start Baddel at login (off unless you enable it)\n"
                     + "baddel --focus-report [seconds]   what the accessibility bus shows as focused (no text)\n"
                     + "baddel --check-updates [stable|preview]   look for a newer release (installs nothing)\n"
+                    + "baddel --clipboard-history   open Clipboard History\n"
+                    + "baddel --clipboard status|on|off   clipboard history (off unless you turn it on)\n"
                     + "baddel --update [stable|preview] [--yes]   download a verified update; asks before each step\n"
                     + "baddel --fix-text …    correct a shell command line (used by shell/baddel.bash)\n"
                     + "baddel --fix-draft FILE   correct a Claude Code draft (used as its external editor)\n"
@@ -129,6 +143,60 @@ internal static class Program
                 return script;
             },
             input, output, Console.Error);
+    }
+
+    /// <summary>
+    /// <c>baddel --clipboard status|on|off</c>: the same switch as the window's check box,
+    /// and what the recorder reports. Prints no clipboard content.
+    /// </summary>
+    private static int ClipboardCommand(string? action)
+    {
+        var store = new Clipboard.ClipboardStore(Clipboard.ClipboardStore.DefaultRoot);
+        switch (action)
+        {
+            case "on" or "off":
+                if (!Clipboard.ClipboardSettings.SetRecording(action == "on"))
+                {
+                    Console.WriteLine("clipboardHistory=error reason=settings-not-writable");
+                    return 1;
+                }
+                var told = TriggerChannel.Send("clipboard");
+                Console.WriteLine($"clipboardHistory={action} baddelRunning={told.ToString().ToLowerInvariant()}");
+                return 0;
+            case "status" or null:
+                var status = Clipboard.ClipboardStatus.Read(store);
+                var live = status is not null && status.IsLive;
+                Console.WriteLine($"clipboardHistory={(Clipboard.ClipboardSettings.Recording ? "on" : "off")}");
+                Console.WriteLine($"recorder={(live ? status!.State : "not-running")} backend={(live ? status!.Backend : "-")} reason={(live ? status!.Reason ?? "-" : "-")}");
+                Console.WriteLine($"entries={store.Load().Count} folder={store.Root}");
+                return 0;
+            default:
+                Console.Error.WriteLine("usage: baddel --clipboard status|on|off");
+                return 2;
+        }
+    }
+
+    private static int ClipboardOffer(List<string> pairs)
+    {
+        var types = new List<string>();
+        var data = new Dictionary<string, byte[]>();
+        if (pairs.Count == 0 || pairs.Count % 2 != 0) return 2;
+        for (var index = 0; index < pairs.Count; index += 2)
+        {
+            types.Add(pairs[index]);
+            data[pairs[index]] = System.IO.File.ReadAllBytes(pairs[index + 1]);
+        }
+        if (!Session.IsWayland || Clipboard.WaylandDataControl.Open(out var reason) is not { } control)
+        {
+            Console.WriteLine("offer=unavailable");
+            return 3;
+        }
+        using (control)
+        {
+            control.Serve(types, type => data.TryGetValue(type, out var bytes) ? bytes : null, () => true,
+                () => Console.Out.WriteLine("offer=set"));
+        }
+        return 0;
     }
 
     /// <summary>The session's XKB groups; only an X11 session reports them.</summary>

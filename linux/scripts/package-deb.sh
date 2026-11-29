@@ -7,7 +7,7 @@
 # For Debian, Ubuntu and their derivatives. It installs:
 #   /opt/baddel/                 the program, the Bash integration, the license
 #   /usr/bin/baddel              a link to the program
-#   /usr/share/applications/     a menu entry
+#   /usr/share/applications/     two menu entries: Baddel, and Baddel Clipboard History
 #   /usr/share/icons/hicolor/    the icon
 #   /usr/share/doc/baddel/       copyright and README
 # It has no installation scripts: nothing runs as root at install or removal,
@@ -49,6 +49,21 @@ Categories=Utility;Accessibility;
 Keywords=keyboard;layout;Arabic;English;
 DESKTOP
 
+cat > "$PKG/usr/share/applications/app.baddel.ClipboardHistory.desktop" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=Baddel Clipboard History
+GenericName=Clipboard history
+Comment=Find something you copied and copy it again (off until you turn it on)
+Exec=baddel --clipboard-history
+TryExec=baddel
+Icon=baddel
+Terminal=false
+Categories=Utility;
+Keywords=clipboard;history;copy;paste;
+StartupWMClass=app.baddel.ClipboardHistory
+DESKTOP
+
 cat > "$PKG/usr/share/doc/baddel/copyright" <<COPYRIGHT
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
 Upstream-Name: Baddel
@@ -70,8 +85,8 @@ Section: utils
 Priority: optional
 Architecture: amd64
 Installed-Size: $SIZE
-Depends: libc6, libx11-6, libxkbcommon0, xkb-data, libatspi2.0-0, at-spi2-core, libglib2.0-bin, x11-xkb-utils
-Recommends: bash (>= 4.0)
+Depends: libc6, libx11-6, libxfixes3, libxkbcommon0, xkb-data, libatspi2.0-0, at-spi2-core, libglib2.0-bin, x11-xkb-utils
+Recommends: bash (>= 4.0), libgtk-3-0
 Maintainer: Mahmood <84744874+Mahmood83367@users.noreply.github.com>
 Homepage: https://github.com/Mahmood83367/baddel
 Description: Fix text typed with the wrong keyboard layout (Arabic and English)
@@ -82,6 +97,10 @@ Description: Fix text typed with the wrong keyboard layout (Arabic and English)
  This is a prototype. On X11 it holds its shortcut itself; on Wayland a desktop
  shortcut has to be bound to "baddel --trigger". It edits text fields through
  the accessibility bus (AT-SPI) and includes an opt-in Bash integration.
+ .
+ Optional clipboard history (off until turned on, kept in the user's own
+ folder): text, images and files copied on X11, or on Wayland desktops that
+ offer the data-control interface. The history window needs GTK 3.
 CONTROL
 
 find "$PKG" -type d -exec chmod 755 {} +

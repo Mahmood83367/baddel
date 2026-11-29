@@ -77,7 +77,8 @@ shipped before all of that exists. See [UPDATES.md](UPDATES.md).
 ### Clipboard history
 
 Excluding apps, bookmarks so file references survive moves, a configurable
-shortcut and limits, and versions for Windows and Linux.
+shortcut and limits, and a version for Windows. The Linux version exists (X11,
+and Wayland with data-control); trying it on real desktops is next.
 See [CLIPBOARD_HISTORY.md](CLIPBOARD_HISTORY.md).
 
 ### Smaller items

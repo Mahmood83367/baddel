@@ -8,6 +8,7 @@
     <AssemblyName>baddel</AssemblyName>
     <RootNamespace>Baddel.Linux</RootNamespace>
     <InvariantGlobalization>true</InvariantGlobalization>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Version>$([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)..\..\..\VERSION').Trim())</Version>
     <Copyright>Copyright (c) 2026 Mahmood</Copyright>
   </PropertyGroup>

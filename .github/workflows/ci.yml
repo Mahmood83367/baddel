@@ -322,7 +322,8 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y -q xvfb xdotool openbox dbus-x11 at-spi2-core libatspi2.0-0 libatspi2.0-dev \
             libxkbcommon0 libx11-6 x11-xkb-utils xkb-data xfonts-base python3-gi gir1.2-gtk-3.0 gsettings-desktop-schemas \
-            xterm gnome-terminal xfce4-terminal x11-utils python3-xlib python3-pyqt5 gir1.2-gtk-4.0 dex desktop-file-utils
+            xterm gnome-terminal xfce4-terminal x11-utils python3-xlib python3-pyqt5 gir1.2-gtk-4.0 dex desktop-file-utils \
+            libxfixes3 libgtk-3-0 gir1.2-atspi-2.0 xclip wl-clipboard sway mutter weston
       - name: Test core on Linux
         run: dotnet test windows/tests/Baddel.Core.Tests/Baddel.Core.Tests.csproj
       - name: Check AT-SPI constants against the installed header
@@ -360,6 +361,31 @@ jobs:
         run: |
           RESULTS_FILE="$PWD/dist/linux-x11-smoke.txt" dbus-run-session -- xvfb-run -a -s "-screen 0 1280x800x24" \
             linux/scripts/x11-smoke.sh dist/check/Baddel-*-linux-x64-prototype/baddel
+      # The same corrections with clipboard history on, beside them: the history must stay
+      # empty, because the correction never goes through the clipboard.
+      - name: Desktop correction with clipboard history on
+        run: |
+          RESULTS_FILE="$PWD/dist/linux-x11-smoke-clipboard-on.txt" BADDEL_SMOKE_CLIPBOARD=1 dbus-run-session -- xvfb-run -a -s "-screen 0 1280x800x24" \
+            linux/scripts/x11-smoke.sh dist/check/Baddel-*-linux-x64-prototype/baddel
+      # Clipboard history in throwaway sessions, with synthetic text, images and files only:
+      # opt-in, recording, the password manager marker, limits, the window (driven through
+      # the accessibility bus), Copy, missing files, Keep File Copy, Clear Recent, restart.
+      - name: Clipboard history in an X11 session
+        run: |
+          RESULTS_FILE="$PWD/dist/linux-clipboard-x11.txt" dbus-run-session -- xvfb-run -a -s "-screen 0 1280x800x24" \
+            linux/scripts/clipboard-check.sh dist/check/Baddel-*-linux-x64-prototype/baddel x11
+      - name: Clipboard history in a Wayland session with data-control (headless sway)
+        run: |
+          RESULTS_FILE="$PWD/dist/linux-clipboard-sway.txt" dbus-run-session -- \
+            linux/scripts/clipboard-check.sh dist/check/Baddel-*-linux-x64-prototype/baddel sway
+      # GNOME's compositor and Weston offer no data-control: the limitation must be reported,
+      # and the X display that is also present must not be used instead.
+      - name: Clipboard history where Wayland offers no data-control (headless Mutter and Weston)
+        run: |
+          for compositor in mutter weston; do
+            RESULTS_FILE="$PWD/dist/linux-clipboard-$compositor.txt" dbus-run-session -- xvfb-run -a -s "-screen 0 1024x768x24" \
+              linux/scripts/clipboard-check.sh dist/check/Baddel-*-linux-x64-prototype/baddel "$compositor" || exit 1
+          done
       # A Debian package from the same archive, and a second one with a higher
       # version that exists only to test upgrading.
       - name: Build the Debian package
@@ -385,7 +411,6 @@ jobs:
       - name: Exact text in GTK fields in a Wayland session (informational)
         continue-on-error: true
         run: |
-          sudo apt-get install -y -q weston >/dev/null
           export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
           dbus-run-session -- bash -c '
             weston --backend=headless --socket=baddel-check --idle-time=0 >/dev/null 2>&1 &
@@ -414,4 +439,6 @@ jobs:
             dist/linux-text-fidelity.txt
             dist/linux-install-checks.txt
             dist/linux-text-fidelity-wayland.txt
+            dist/linux-x11-smoke-clipboard-on.txt
+            dist/linux-clipboard-*.txt
           if-no-files-found: ignore

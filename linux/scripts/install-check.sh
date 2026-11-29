@@ -35,6 +35,9 @@ check "clean install: baddel is on the PATH and runs" "$(baddel --version | head
 check "clean install: menu entry, icon and Bash integration are in place" \
   "$(yes_no test -f /usr/share/applications/app.baddel.Baddel.desktop)$(yes_no test -f /usr/share/icons/hicolor/256x256/apps/baddel.png)$(yes_no test -f /opt/baddel/shell/baddel.bash)" yesyesyes
 check "the menu entry is valid" "$(desktop-file-validate /usr/share/applications/app.baddel.Baddel.desktop 2>&1 | grep -c error)" 0
+check "clean install: the Clipboard History menu entry is in place and valid" \
+  "$(yes_no test -f /usr/share/applications/app.baddel.ClipboardHistory.desktop)$(desktop-file-validate /usr/share/applications/app.baddel.ClipboardHistory.desktop 2>&1 | grep -c error)$(grep -c '^Exec=baddel --clipboard-history$' /usr/share/applications/app.baddel.ClipboardHistory.desktop)" yes01
+check "installing did not turn clipboard history on" "$(baddel --clipboard status | head -1)" "clipboardHistory=off"
 check "installing started nothing" "$(pgrep -x baddel | wc -l)" 0
 check "installing did not turn Start at login on" "$(baddel --autostart status | head -1)" "startAtLogin=off"
 check "no system-wide autostart entry was installed" "$(ls /etc/xdg/autostart 2>/dev/null | grep -ci baddel)" 0
@@ -82,7 +85,7 @@ check "upgrade started nothing" "$(pgrep -x baddel | wc -l)" 0
 say "-- Removal --"
 sudo apt-get remove -y -qq baddel >/dev/null 2>&1
 check "removed: no package, no program, no /opt/baddel, no menu entry" \
-  "$(yes_no dpkg -s baddel)$(yes_no test -e /usr/bin/baddel)$(yes_no test -e /opt/baddel)$(yes_no test -e /usr/share/applications/app.baddel.Baddel.desktop)" nononono
+  "$(yes_no dpkg -s baddel)$(yes_no test -e /usr/bin/baddel)$(yes_no test -e /opt/baddel)$(yes_no test -e /usr/share/applications/app.baddel.Baddel.desktop)$(yes_no test -e /usr/share/applications/app.baddel.ClipboardHistory.desktop)" nonononono
 check "removed: the user's settings are kept" "$(yes_no test -f "$XDG_CONFIG_HOME/baddel/settings.json")" yes
 if command -v dex >/dev/null; then
   check "removed: a leftover Start at login entry starts nothing (the desktop skips it)" \
@@ -100,6 +103,9 @@ check "install.sh: installed for this user only" \
   "$(yes_no test -x "$HOME/.local/opt/baddel/baddel")$(yes_no test -L "$HOME/.local/bin/baddel")$(yes_no test -f "$XDG_DATA_HOME/applications/app.baddel.Baddel.desktop")" yesyesyes
 check "install.sh: it runs" "$(yes_no "$HOME/.local/bin/baddel" --version)" yes
 check "install.sh: did not turn Start at login on" "$("$HOME/.local/bin/baddel" --autostart status | head -1)" "startAtLogin=off"
+CLIPBOARD_ENTRY="$XDG_DATA_HOME/applications/app.baddel.ClipboardHistory.desktop"
+check "install.sh: the Clipboard History menu entry is in place and valid" \
+  "$(yes_no test -f "$CLIPBOARD_ENTRY")$(desktop-file-validate "$CLIPBOARD_ENTRY" 2>&1 | grep -c error)$(grep -c "^Exec=\"$HOME/.local/opt/baddel/baddel\" --clipboard-history$" "$CLIPBOARD_ENTRY")" yes01
 "$HOME/.local/bin/baddel" --autostart enable >/dev/null
 check "Start at login points at the per-user launcher" "$(grep '^Exec=' "$AUTOSTART")" "Exec=$HOME/.local/bin/baddel"
 printf '{ "SwitchLayout": false }' > "$XDG_CONFIG_HOME/baddel/settings.json"
@@ -110,6 +116,17 @@ check "install.sh again (upgrade): settings and Start at login are untouched" "$
 check "uninstall.sh: program, link, menu entry and Start at login are gone" \
   "$(yes_no test -e "$HOME/.local/opt/baddel")$(yes_no test -e "$HOME/.local/bin/baddel")$(yes_no test -e "$XDG_DATA_HOME/applications/app.baddel.Baddel.desktop")$(yes_no test -e "$AUTOSTART")" nononono
 check "uninstall.sh: settings are kept" "$(yes_no test -f "$XDG_CONFIG_HOME/baddel/settings.json")" yes
+check "uninstall.sh: the Clipboard History menu entry is gone" "$(yes_no test -e "$CLIPBOARD_ENTRY")" no
+# History data is the user's, like settings: kept by a plain uninstall, removed by --purge.
+mkdir -p "$XDG_DATA_HOME/baddel/clipboard"; echo '[]' > "$XDG_DATA_HOME/baddel/clipboard/history.json"
+"$FOLDER/install.sh" >/dev/null 2>&1
+"$HOME/.local/opt/baddel/uninstall.sh" >/dev/null 2>&1
+check "uninstall.sh: clipboard history is kept" "$(yes_no test -f "$XDG_DATA_HOME/baddel/clipboard/history.json")" yes
+"$FOLDER/install.sh" >/dev/null 2>&1
+"$HOME/.local/opt/baddel/uninstall.sh" --purge >/dev/null 2>&1
+check "uninstall.sh --purge: settings and clipboard history are removed" \
+  "$(yes_no test -e "$XDG_CONFIG_HOME/baddel")$(yes_no test -e "$XDG_DATA_HOME/baddel")" nono
+mkdir -p "$XDG_CONFIG_HOME/baddel"; printf '{ "SwitchLayout": false }' > "$XDG_CONFIG_HOME/baddel/settings.json"
 mkdir -p "$HOME/.local/opt/baddel"; echo mine > "$HOME/.local/opt/baddel/notes.txt"
 "$FOLDER/install.sh" >/dev/null 2>&1
 check "install.sh refuses a folder it did not create, and leaves it alone" "$?$(cat "$HOME/.local/opt/baddel/notes.txt")" "1mine"
@@ -138,6 +155,7 @@ folder_in_the_way() { mkdir "$LINK"; echo keep > "$LINK/file"; }
 foreign_entry() { printf '[Desktop Entry]\nType=Application\nName=Mine\nExec=/usr/bin/true\n' > "$ENTRY"; }
 linked_entry() { printf '[Desktop Entry]\nType=Application\nName=Mine\nExec=/usr/bin/true\nX-Baddel-User-Install=true\n' > "$WORK/entry-elsewhere"; ln -s "$WORK/entry-elsewhere" "$ENTRY"; }
 entry_folder() { mkdir "$ENTRY"; }
+foreign_clipboard_entry() { printf '[Desktop Entry]\nType=Application\nName=Mine\nExec=/usr/bin/true\n' > "$XDG_DATA_HOME/applications/app.baddel.ClipboardHistory.desktop"; }
 collision "another program at ~/.local/bin/baddel" foreign_program
 collision "a link to another program at ~/.local/bin/baddel" foreign_link
 collision "a dangling link at ~/.local/bin/baddel" dangling_link
@@ -145,6 +163,7 @@ collision "a folder at ~/.local/bin/baddel" folder_in_the_way
 collision "a menu entry Baddel did not write" foreign_entry
 collision "a menu entry that is a link, even one carrying the marker" linked_entry
 collision "a folder where the menu entry goes" entry_folder
+collision "a Clipboard History menu entry Baddel did not write" foreign_clipboard_entry
 # Both at once, and the owned case still works afterwards.
 both() { foreign_program; foreign_entry; }
 collision "another program and a foreign menu entry together" both

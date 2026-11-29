@@ -214,7 +214,7 @@ public static class TriggerChannel
                         client.ReceiveTimeout = 500;
                         var read = client.Receive(buffer);
                         var command = Encoding.ASCII.GetString(buffer, 0, read).Trim();
-                        if (command is "press" or "undo" or "quit") queue.Enqueue(command);
+                        if (command is "press" or "undo" or "quit" or "clipboard") queue.Enqueue(command);
                     }
                     catch (SocketException)
                     {
@@ -370,6 +370,8 @@ public sealed class Session
     private bool grabHeld;
     private bool keyDown;
     private ILayoutSwitcher switcher = new NoLayoutSwitcher();
+    // The clipboard recorder is a separate process; this only starts it. See ClipboardMonitor.
+    private System.Diagnostics.Process? clipboardRecorder;
 
     private IEditableField? captured;
     private long? timerDeadline;
@@ -451,6 +453,7 @@ public sealed class Session
             + $"layouts={pair.Latin.Id},{pair.Arabic.Id} "
             + $"xkbGroups={string.Join("|", sessionGroups.Select(g => g.Variant.Length > 0 ? $"{g.Layout}({g.Variant})" : g.Layout))}");
 
+        StartClipboardRecorder();
         try
         {
             while (true)
@@ -461,6 +464,8 @@ public sealed class Session
                 {
                     if (command == "quit") return 0;
                     if (command == "undo") UndoLast();
+                    // Clipboard history was switched on or off in its window.
+                    if (command == "clipboard") StartClipboardRecorder();
                     if (command == "press")
                     {
                         // Each trigger is one distinct press.
@@ -492,7 +497,29 @@ public sealed class Session
             catch (IOException)
             {
             }
+            StopClipboardRecorder();
         }
+    }
+
+    /// <summary>Starts the recorder if history is on and it is not running; it stops by itself when history is off.</summary>
+    private void StartClipboardRecorder()
+    {
+        if (clipboardRecorder is { HasExited: false }) return;
+        clipboardRecorder?.Dispose();
+        clipboardRecorder = Clipboard.ClipboardMonitor.StartFor(Environment.ProcessId);
+    }
+
+    private void StopClipboardRecorder()
+    {
+        try
+        {
+            if (clipboardRecorder is { HasExited: false }) clipboardRecorder.Kill();
+        }
+        catch (InvalidOperationException)
+        {
+        }
+        clipboardRecorder?.Dispose();
+        clipboardRecorder = null;
     }
 
     // Shortcut -----------------------------------------------------------------

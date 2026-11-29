@@ -5,6 +5,75 @@ means the check produced the expected text or the expected refusal; nothing
 here is inferred. The first part covers what 0.2.0 added; the sections after
 it are the 0.1.0 record, which still applies.
 
+## Added in 0.3.0: Linux clipboard history
+
+Everything below used synthetic text, generated images and temporary files
+only, in throwaway sessions with a temporary home folder; nothing read the
+clipboard of a person's computer. Run with `linux/scripts/clipboard-check.sh`
+on Ubuntu 24.04: in the `linux` CI job (GitHub-hosted, x64) and, while it was
+written, in an Ubuntu 24.04 container (arm64) on the release Mac. The history
+window is operated through the accessibility bus.
+
+**Unit tests** (`dotnet test linux/tests/Baddel.Linux.Tests`, 16 new): Arabic,
+mixed and emoji text kept exactly across reloads; owner-only folder and files,
+and a folder others can enter or a link in its place refused; the same copy
+moving its entry to the top; the 256 KB text limit counted in UTF-8 bytes, the
+8 MB image limit, 100 recent entries, 64 MB of images in all with dropped image
+data deleted; a missing file reported on Copy and on Keep File Copy, with
+nothing half-kept; a kept file and a kept folder surviving the deletion of the
+originals, Clear Recent and the 100-entry limit, and removed by Delete; a
+damaged history file read as empty; the opt-in off by default and stored apart
+from `settings.json`; the password manager marker stopping every read; files
+before images before text; file lists that are local files only, and paths with
+spaces, Arabic, `%`, `#`, `?` and emoji surviving the round trip through a URI;
+strict UTF-8; the Wayland request encoding.
+
+**X11** (Xvfb, Openbox) and **Wayland with data-control** (headless sway,
+`zwlr_data_control_manager_v1`), the same checks in each:
+
+| Check | X11 | sway |
+|---|---|---|
+| Off until turned on; the recorder refuses to run; a running Baddel starts none | Passed | Passed |
+| `baddel --clipboard on` reaches the running Baddel, which starts the recorder on the session's own mechanism | Passed | Passed |
+| The copy made before opting in is not recorded | Passed | Passed |
+| English text; Arabic, mixed and emoji text with a line break: recorded exactly | Passed | Passed |
+| A 1.2 MB PNG (INCR transfer on X11): recorded byte for byte | Passed | Passed |
+| Two files, one with a space and one with an Arabic name, as `text/uri-list`; one in GNOME's `x-special/gnome-copied-files` | Passed | Passed |
+| A copy offering `x-kde-passwordManagerHint` (shown to be on the clipboard first): not recorded, and its text is nowhere in the history | Passed | Passed |
+| The same text copied again: moved to the top, no duplicate | Passed | Passed |
+| Text over 256 KB: not recorded | Passed | Passed |
+| Folder 0700; history, image data and kept copies 0600 | Passed | Passed |
+| The window opens from `baddel --clipboard-history`, shows the opt-in on, says it is recording, lists every entry | Passed | Passed |
+| Search; Copy of the Arabic text, of the image and of the files puts back exactly those bytes (`text/uri-list` and GNOME's format for files) | Passed | Passed |
+| Copy of an entry whose file was deleted: a message, clipboard unchanged; Keep File Copy of it: a message | Passed | Passed |
+| Keep File Copy asks first; the kept entry still copies after its original is deleted, and the copy holds the file's content | Passed | Passed |
+| Delete and Clear Recent ask first; Clear Recent keeps only the kept entry and deletes the image data | Passed | Passed |
+| Quitting Baddel stops the recorder; a copy made while it was not running is not recorded; the history survives the restart | Passed | Passed |
+| 102 more copies: exactly 100 recent entries, newest first; the kept entry is neither counted nor dropped | Passed | Passed |
+| `baddel --clipboard off` stops the recorder; later copies are not recorded | Passed | Passed |
+
+**Wayland without data-control** (headless GNOME Mutter and Weston, with an
+X display present as XWayland would be):
+
+| Check | Mutter | Weston |
+|---|---|---|
+| The recorder reports `reason=no-data-control` and records nothing | Passed | Passed |
+| It does not fall back to the X display that is available | Passed | Passed |
+| `baddel --clipboard status` and the window explain the limitation | Passed | Passed |
+| It stops when history is turned off | Passed | Passed |
+
+**No regression in the correction:** `linux/scripts/x11-smoke.sh` with clipboard
+history on beside it (`BADDEL_SMOKE_CLIPBOARD=1`): every correction, Undo and
+trigger check passes as without it, the recorder was recording on X11 the
+whole time, and the history stayed empty, so no correction went through the
+clipboard. The terminal, text fidelity and install checks run unchanged; the
+install check also covers the new menu entry, its ownership rules in
+`install.sh`, and `uninstall.sh` keeping the history unless `--purge`.
+
+Not tested: any real desktop session (GNOME on Xorg, KDE Plasma, Xfce,
+Hyprland and others), real applications as the source of a copy (browsers,
+file managers, office suites, password managers), copying back on GNOME's or
+Weston's Wayland session, and other distributions.
 ## Added in 0.3.0: in-app updates
 
 ### In-app updates

@@ -31,6 +31,13 @@ if [ "${BADDEL_SMOKE_SETUP:-1}" = "1" ]; then
 fi
 export BADDEL_SETTINGS_DIR="$WORK/settings"
 mkdir -p "$BADDEL_SETTINGS_DIR"
+# With BADDEL_SMOKE_CLIPBOARD=1 clipboard history is on throughout, with its own throwaway
+# folder, to show that the corrections below never go through the clipboard: anything a
+# correction put there would be recorded.
+if [ "${BADDEL_SMOKE_CLIPBOARD:-0}" = "1" ]; then
+  printf '{"Record":true}' > "$BADDEL_SETTINGS_DIR/clipboard.json"
+  export BADDEL_CLIPBOARD_DIR="$WORK/clipboard"
+fi
 
 say "session=${XDG_SESSION_TYPE:-x11-or-unset} display=${DISPLAY:-none} xkb=$(setxkbmap -query | awk '/layout/{print $2}')"
 "$BADDEL" --self-check | sed 's/^/selfcheck /' | tee -a "$RESULTS"
@@ -205,6 +212,12 @@ check "a client refuses to send through it" "$(env -u XDG_RUNTIME_DIR "$BADDEL" 
 check "nothing was created behind the link" "$([ -z "$(ls -A "$WORK/elsewhere")" ] && echo true || echo false)"
 rm -f "$FALLBACK_DIR"
 
+if [ "${BADDEL_SMOKE_CLIPBOARD:-0}" = "1" ]; then
+  check "clipboard history was recording beside the corrections (X11)" \
+    "$(grep -q '"State":"recording","Backend":"x11"' "$BADDEL_CLIPBOARD_DIR/status.json" 2>/dev/null && echo true || echo false)"
+  check "no correction put anything on the clipboard: the history is empty" \
+    "$([ ! -s "$BADDEL_CLIPBOARD_DIR/history.json" ] || [ "$(cat "$BADDEL_CLIPBOARD_DIR/history.json")" = "[]" ] && echo true || echo false)"
+fi
 echo "--- app log (codes only) ---"; cat "$LOG"
 if [ "$failures" -eq 0 ]; then say "RESULT all checks passed"; else say "RESULT $failures check(s) failed"; fi
 [ "$failures" -eq 0 ]
