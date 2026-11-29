@@ -213,12 +213,24 @@ jobs:
           if ($answer -cne "no ctrlAltSpaceIsAltGrSpace`n") { throw "terminal-key mismatch" }
           if (Test-Path (Join-Path $env:BADDEL_SETTINGS_DIR "terminal-integration")) { throw "integration marker must not be left" }
           "terminal-key command: ok"
+      # The installer wraps exactly the files of the ZIP. Inno Setup is installed
+      # on this throwaway runner only to build it.
+      - name: Installer (per-user, not code-signed)
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress | Out-Null
+          ./windows/scripts/package-installer.ps1
+          $setup = Get-Item dist/Baddel-*-windows-x64-setup.exe
+          $expected = ((Get-Content "$($setup.FullName).sha256") -split '  ')[0]
+          if ((Get-FileHash $setup -Algorithm SHA256).Hash.ToLower() -ne $expected) { throw "setup hash mismatch" }
       - uses: actions/upload-artifact@v4
         with:
           name: baddel-windows
           path: |
             dist/Baddel-*-windows-x64.zip
             dist/Baddel-*-windows-x64.zip.sha256
+            dist/Baddel-*-windows-x64-setup.exe
+            dist/Baddel-*-windows-x64-setup.exe.sha256
           if-no-files-found: error
       # The hosted runner starts with only a US English layout. This adds UK
       # English and Arabic (101 and 102) to this throwaway machine's account so
@@ -249,6 +261,29 @@ jobs:
       # running, and a package built from the same source that reports a higher
       # version takes over. That second package exists only for this step; it is
       # moved out of dist and never uploaded.
+      # The installer on this runner's account: a portable copy migrated, one process,
+      # start at sign-in, an upgrade to a newer installer built from the same source
+      # (version 98.0.0, never uploaded), and an uninstall that keeps the user's things.
+      - name: Install, migrate, start at sign-in, upgrade and uninstall, on this throwaway runner
+        shell: pwsh
+        run: |
+          $version = (Get-Content VERSION -Raw).Trim()
+          ./windows/scripts/package-release.ps1 -CheckVersion 98.0.0
+          ./windows/scripts/package-installer.ps1 -Version 98.0.0
+          $newer = Join-Path $env:RUNNER_TEMP "Baddel-98.0.0-windows-x64-setup.exe"
+          Move-Item dist/Baddel-98.0.0-windows-x64-setup.exe $newer
+          Remove-Item dist/Baddel-98.0.0-windows-x64*
+          ./windows/scripts/installer-check.ps1 -Setup (Get-Item "dist/Baddel-$version-windows-x64-setup.exe").FullName `
+            -NewerSetup $newer -PortableZip (Get-Item "dist/Baddel-$version-windows-x64.zip").FullName -Out "$PWD/dist/installer-checks.txt"
+          # Kept for running the same check on another Windows machine; never a release file.
+          New-Item -ItemType Directory -Force dist/test-only | Out-Null
+          Copy-Item $newer "dist/test-only/Baddel-98.0.0-windows-x64-setup-TEST-ONLY-upgrade-check.exe"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-installer-upgrade-check-TEST-ONLY
+          path: dist/test-only/
+          if-no-files-found: ignore
       - name: Update from this version to a newer package, on this throwaway runner
         timeout-minutes: 20
         shell: pwsh
@@ -295,6 +330,7 @@ jobs:
           path: |
             dist/desktop-checks.txt
             dist/update-checks.txt
+            dist/installer-checks.txt
           if-no-files-found: ignore
       # The check tool as one self-contained file, so the same checks can be run
       # on a Windows desktop that has no .NET SDK (see docs/TESTING.md).

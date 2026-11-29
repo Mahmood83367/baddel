@@ -44,7 +44,15 @@ In Claude, ChatGPT and other Chromium-based apps, the first press can take about
 
 ### Windows
 
-Extract the whole ZIP to a permanent folder and run `Baddel.exe`. The package includes the .NET runtime. Right-click the Baddel icon by the clock for Settings. The app is not code-signed, so SmartScreen may warn before it opens. [Release notes](https://github.com/Mahmood83367/baddel/releases/tag/v0.3.0)
+`0.3.0` is a portable ZIP: extract the whole folder to a permanent place and run `Baddel.exe`. The package includes the .NET runtime. Right-click the Baddel icon by the clock for Settings. The app is not code-signed, so SmartScreen may warn before it opens. [Release notes](https://github.com/Mahmood83367/baddel/releases/tag/v0.3.0)
+
+**From the next release** there is also an installer, `Baddel-<version>-windows-x64-setup.exe`, with the same program:
+
+1. Run it. It installs Baddel for your user only, in `%LOCALAPPDATA%\Programs\Baddel`, without asking for administrator rights, and adds **Baddel** to the Start menu.
+2. Tick **Start Baddel when you sign in to Windows** in the installer if you want that. It is off unless you tick it. You can change it at any time in Baddel's **Settings**, or in Windows **Settings → Apps → Startup**.
+3. To upgrade, run the newer installer; your choices are kept. To remove Baddel, use **Settings → Apps → Installed apps → Baddel → Uninstall**. It removes the program, its Start menu entry and its startup entry.
+
+Settings stay in `%APPDATA%\Baddel` for both forms, and installing, upgrading or uninstalling never removes them. **Moving from the portable ZIP:** exit the portable Baddel, run the installer, then delete the old folder; your settings, and start at sign-in if you had it on, carry over. Only one Baddel runs at a time.
 
 ### Linux
 

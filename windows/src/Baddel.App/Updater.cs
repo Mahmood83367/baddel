@@ -38,6 +38,11 @@ internal static class WindowsUpdater
         {
             return "This copy of Baddel is not running from its own folder, so it cannot replace itself.";
         }
+        if (WindowsInstall.IsInstalledCopy(folder))
+        {
+            return "This copy was installed with the Baddel installer, which also removes it again. It is updated by the "
+                + "installer of the new version, not by replacing files here.";
+        }
         if (DirectorySwap.ReadChecksums(folder) is null)
         {
             return "The file SHA256SUMS.txt that came with Baddel is not next to it, so Baddel cannot tell its own files "

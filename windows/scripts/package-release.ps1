@@ -71,18 +71,26 @@ Requirements: Windows 10 or 11, 64-bit (x64). Nothing else to install.
 This build is $signing.
 
 Install
-  This is a portable app: there is no installer and nothing is written
-  outside this folder except your settings (%APPDATA%\Baddel\settings.json).
-  1. Extract the whole folder somewhere you can keep it, for example
-     %LOCALAPPDATA%\Programs\Baddel.
-  2. Run Baddel.exe. It appears as an icon in the notification area.
-  3. If Windows SmartScreen shows a warning, that is Windows protecting you
-     from software it cannot identify because this build is not code-signed.
-     Only if you trust this download: choose "More info", then "Run anyway".
-     Baddel never changes this protection for you.
-  To start it with Windows, put a shortcut to Baddel.exe in the folder that
-  opens when you run:  shell:startup
-  To remove it, exit Baddel from its icon and delete this folder.
+  Baddel comes in two forms with the same program:
+  - Baddel-$version-windows-x64-setup.exe installs it for your user only,
+    without administrator rights, in %LOCALAPPDATA%\Programs\Baddel, with a
+    Start menu entry. Remove it in Settings > Apps > Installed apps.
+  - Baddel-$version-windows-x64.zip is portable: extract the whole folder
+    somewhere you can keep it and run Baddel.exe. To remove it, exit Baddel
+    and delete the folder.
+  Both keep your settings in %APPDATA%\Baddel\settings.json, which installing,
+  upgrading and uninstalling never remove. Moving from the ZIP to the
+  installer: exit the portable Baddel, run the installer, then delete the
+  portable folder; your settings are used as they are.
+  Baddel appears as an icon in the notification area by the clock.
+  If Windows SmartScreen shows a warning, that is Windows protecting you from
+  software it cannot identify because this build is not code-signed. Only if
+  you trust this download: choose "More info", then "Run anyway". Baddel never
+  changes this protection for you.
+  Start at sign-in: the installer offers it, and Settings has "Start Baddel
+  when you sign in to Windows". Both use Windows' own list of startup apps
+  (Settings > Apps > Startup), where you can also turn it off. If you once put
+  a shortcut to Baddel in shell:startup yourself, delete it when you use this.
 
 Use
   Shortcut (default Ctrl+Alt+Space):

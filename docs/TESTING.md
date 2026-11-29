@@ -74,6 +74,35 @@ Not tested: any real desktop session (GNOME on Xorg, KDE Plasma, Xfce,
 Hyprland and others), real applications as the source of a copy (browsers,
 file managers, office suites, password managers), copying back on GNOME's or
 Weston's Wayland session, and other distributions.
+## Windows installer and start at sign-in (not yet released)
+
+`windows/scripts/installer-check.ps1`, with the installer and ZIP of one CI
+build and a newer check-only installer (98.0.0, never published), run on two
+real Windows accounts:
+
+- the GitHub-hosted `windows-latest` runner's desktop session (CI, every push);
+- **win-runner-01, Windows 11 Pro build 26200**, user account
+  `health360-runner`, from its command line (no interactive desktop session
+  was open). Artifacts of CI run 46268079301 for commit 2e5b49a, SHA-256
+  checked on the machine. The machine was left exactly as found.
+
+| Check | windows-latest | Windows 11 Pro |
+|---|---|---|
+| A portable 0.3.0-style copy set to start at sign-in, reporting itself as portable | Passed | Passed |
+| A silent install over it finishes without administrator rights, into `%LOCALAPPDATA%\Programs\Baddel`, with its uninstaller, a Start menu entry and an Installed apps entry for this user only (nothing in HKLM) | Passed | Passed |
+| The existing start-at-sign-in entry now starts the installed copy, once; the portable copy's settings are unchanged | Passed | Passed |
+| The installed copy reports itself as installed and does not replace its own files in place | Passed | Passed |
+| A second copy started while one runs ends by itself: one Baddel process | Passed | Passed |
+| The switch: off removes the entry; on twice leaves exactly one; Windows' "turned off" mark is reported and cleared only by turning it on in Baddel | Passed | Passed |
+| An upgrade by the newer installer: the new program, start at sign-in still on once, settings unchanged | Passed | Passed |
+| Reinstalling with the option unticked turns start at sign-in off; ticked turns it on | Passed | Passed |
+| Uninstall: Installed apps entry, program, Start menu entry and the startup entry that started it are gone; a file of the user's in the folder and the settings stay | Passed | Passed |
+| An installed copy with the option unticked, and its uninstaller, leave a portable copy's startup entry alone | Passed | Passed |
+
+Not verified: a real sign-in (signing out and in) starting Baddel, and the
+setup wizard's pages clicked through by a person. The start-at-sign-in entry
+is the standard per-user `Run` value that Windows itself runs at sign-in.
+
 ## Added in 0.3.0: in-app updates
 
 ### In-app updates
