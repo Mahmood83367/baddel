@@ -28,8 +28,8 @@ in `tools/test-check-version.sh`, which CI runs.
 
 | | Packages so far | How to change it |
 |---|---|---|
-| macOS | Ad-hoc signed, **not notarized** | Set `BADDEL_SIGN_IDENTITY` to a Developer ID Application identity and `BADDEL_NOTARY_PROFILE` to a `notarytool` keychain profile. Notarization needs a profile created once with `xcrun notarytool store-credentials`; CI has no signing secrets, so signed builds are made locally |
-| Windows | **Not code-signed** | Set `BADDEL_SIGN_THUMBPRINT` to a code-signing certificate thumbprint |
+| macOS | Since 0.2.2: an installer package signed with Developer ID (HEALTH 360 AI LTD) and notarized by Apple; the app inside is Developer ID signed with the hardened runtime | Set `BADDEL_SIGN_IDENTITY` to a Developer ID Application identity and `BADDEL_NOTARY_PROFILE` to a `notarytool` keychain profile. Notarization needs a profile created once with `xcrun notarytool store-credentials`; CI has no signing secrets, so signed builds are made locally |
+| Windows | **Not code-signed** (Linux packages are not signed either) | Set `BADDEL_SIGN_THUMBPRINT` to a code-signing certificate thumbprint |
 
 Signing is opt-in so that a release build never depends on, or exposes, a
 private identity by accident. The packaging scripts write the actual status

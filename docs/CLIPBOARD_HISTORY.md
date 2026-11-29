@@ -1,8 +1,8 @@
 # Clipboard history
 
 An opt-in, local history of what you copy: text, images and files. It is part
-of the macOS app from version 0.2.0, and of the Linux prototype from the
-version after 0.2.2 (see [Linux](#linux)). It is **off until you turn it on**.
+of the macOS app from version 0.2.0, and of the Linux prototype from version
+0.3.0 (see [Linux](#linux)). It is **off until you turn it on**.
 
 ## macOS
 

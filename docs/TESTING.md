@@ -282,7 +282,7 @@ checked in CI), and third-party terminals.
 ### The paste option outside terminals (macOS)
 
 The change that stops terminals also narrows the paste option: 0.2.2 accepted
-a text element that could be read and selected but not written, and from 0.2.3
+a text element that could be read and selected but not written, and from 0.3.0
 a field must accept writes through Accessibility. Checked on macOS 26.5.2.
 
 **The Claude and ChatGPT message boxes** (Claude 6.28899.6, ChatGPT
