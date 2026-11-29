@@ -25,24 +25,26 @@ Baddel skips password fields and fields it cannot edit safely. [Tested environme
 
 ## Download and install
 
-Choose the package for your platform from the download page. The current release is `0.2.2`, for macOS, Windows and Linux. Each release lists its signing status and SHA-256 checksums. The macOS installer is signed with the Developer ID of HEALTH 360 AI LTD and notarized by Apple. The Windows app is not code-signed, so SmartScreen may warn before the first start, and the Linux packages are not signed. [Download page](https://mahmoood.com/baddel/) · [Release notes](https://github.com/Mahmood83367/baddel/releases/tag/v0.2.2)
+Choose the package for your platform from the download page. The current release is `0.3.0`, for macOS, Windows and Linux. Each release lists its signing status and SHA-256 checksums. The macOS installer is signed with the Developer ID of HEALTH 360 AI LTD and notarized by Apple. The Windows app is not code-signed, so SmartScreen may warn before the first start, and the Linux packages are not signed. [Download page](https://mahmoood.com/baddel/) · [Release notes](https://github.com/Mahmood83367/baddel/releases/tag/v0.3.0)
 
 ### macOS
 
-1. Open `Baddel-0.2.2-macos-universal.pkg`. If Baddel is running, Installer asks you to quit it first. The package installs one thing, `Baddel.app` in **Applications**, and runs no scripts.
+1. Open `Baddel-0.3.0-macos-universal.pkg`. If Baddel is running, Installer asks you to quit it first. The package installs one thing, `Baddel.app` in **Applications**, and runs no scripts.
 2. Open Baddel from **Applications**. Its icon appears in the menu bar.
 3. Enable Baddel in **System Settings → Privacy & Security → Accessibility**. Baddel needs this permission to edit the focused field.
 4. To start it with your Mac, turn on **Open Baddel at login** in Baddel's Settings. The installer does not turn it on. You can also switch it under **System Settings → General → Login Items**.
 
-**Upgrading from `0.2.1` or earlier.** Those versions came as a ZIP and were not signed with a developer identity, so macOS treats `0.2.2` as a different app for Accessibility. After installing, open the new Baddel, click **Remove Old Entry…** in its permission window (or select Baddel in the **Accessibility** list and press **−**), then allow it again. If you kept an old copy outside **Applications**, for example in **Downloads**, quit it and move it to the Trash so only one Baddel runs.
+**Upgrading from `0.2.2`.** Install `0.3.0` once by hand as above; `0.2.2` cannot install updates itself. From `0.3.0` on, **Check for Updates** offers new versions inside Baddel: it downloads the installer, checks Baddel's publisher signature and Apple's notarization, and hands it to the macOS Installer, which asks for an administrator password when needed.
 
-**Signing.** The app and the installer are signed by HEALTH 360 AI LTD (team 7NGNGSXQK5) and notarized by Apple, so macOS opens the installer without a warning. To check a download yourself: `pkgutil --check-signature Baddel-0.2.2-macos-universal.pkg` and `spctl --assess --type install -vv Baddel-0.2.2-macos-universal.pkg`. Uninstalling is described in the [macOS guide](docs/MACOS.md).
+**Upgrading from `0.2.1` or earlier.** Those versions came as a ZIP and were not signed with a developer identity, so macOS treats the new version as a different app for Accessibility. After installing, open the new Baddel, click **Remove Old Entry…** in its permission window (or select Baddel in the **Accessibility** list and press **−**), then allow it again. If you kept an old copy outside **Applications**, for example in **Downloads**, quit it and move it to the Trash so only one Baddel runs.
+
+**Signing.** The app and the installer are signed by HEALTH 360 AI LTD (team 7NGNGSXQK5) and notarized by Apple, so macOS opens the installer without a warning. To check a download yourself: `pkgutil --check-signature Baddel-0.3.0-macos-universal.pkg` and `spctl --assess --type install -vv Baddel-0.3.0-macos-universal.pkg`. Uninstalling is described in the [macOS guide](docs/MACOS.md).
 
 In Claude, ChatGPT and other Chromium-based apps, the first press can take about a second: those apps describe their text fields only when asked, and Baddel asks then. If a field is refused, the message says why. [Details](docs/MACOS.md#claude-chatgpt-and-other-web-based-apps)
 
 ### Windows
 
-Extract the whole ZIP to a permanent folder and run `Baddel.exe`. The package includes the .NET runtime. Right-click the Baddel icon by the clock for Settings. The app is not code-signed, so SmartScreen may warn before it opens. [Release notes](https://github.com/Mahmood83367/baddel/releases/tag/v0.2.2)
+Extract the whole ZIP to a permanent folder and run `Baddel.exe`. The package includes the .NET runtime. Right-click the Baddel icon by the clock for Settings. The app is not code-signed, so SmartScreen may warn before it opens. [Release notes](https://github.com/Mahmood83367/baddel/releases/tag/v0.3.0)
 
 ### Linux
 
@@ -51,7 +53,7 @@ The Linux build is a prototype for 64-bit x86, tested by automation on Ubuntu 24
 **Debian, Ubuntu and derivatives:**
 
 ```bash
-sudo apt install ./baddel_0.2.2_amd64.deb
+sudo apt install ./baddel_0.3.0_amd64.deb
 ```
 
 **Any other distribution, for your user only, without root:** unpack the `x64` archive and run its installer.
@@ -72,7 +74,7 @@ Baddel edits fields through the desktop's accessibility service. GTK 3 and GTK 4
 
 In a terminal window the shortcut by itself does nothing: Baddel never reads a terminal's screen, and never types, pastes or presses Enter there. Text in a terminal is corrected only through two opt-in integrations, which work on the shell's own edit buffer and on Claude Code's own draft. Neither runs a command or sends a message for you, and Baddel does not switch the keyboard layout in a terminal.
 
-> **If you have `0.2.2` on macOS:** with **Paste fallback** switched on, `0.2.2` pasted converted screen text into Terminal. Switch **Paste fallback** off in Baddel's Settings until you upgrade to `0.2.3`, which refuses terminal windows outright.
+> **If you have `0.2.2` on macOS:** with **Paste fallback** switched on, `0.2.2` pasted converted screen text into Terminal. Switch **Paste fallback** off in Baddel's Settings until you upgrade to `0.3.0`, which refuses terminal windows outright.
 
 **Shell command line.** Add one line to your shell's start-up file, then open a new terminal:
 
@@ -111,11 +113,11 @@ Off until you turn it on. History stays on your computer.
 
 History stays on your Mac and holds up to 100 recent items. Use **Clear Recent** to clear those items and **Delete** to remove a saved file copy.
 
-**Linux** (prototype, in the next release)
+**Linux** (prototype, from 0.3.0)
 
 1. Open **Baddel Clipboard History** from your applications menu, or run `baddel --clipboard-history`. Tick **Keep clipboard history on this computer**.
 2. While Baddel is running, copy text, images or files as usual. Open the history, find an entry and choose **Copy**, then paste with `Ctrl+V`. **Keep File Copy**, **Delete** and **Clear Recent** work as on macOS.
-3. It records in X11 sessions and on Wayland desktops that offer the data-control interface, such as sway and other wlroots desktops. GNOME on Wayland does not let programs read the clipboard in the background, so the window says that nothing can be recorded there; a GNOME on Xorg session works.
+3. It records in X11 sessions and on Wayland desktops that offer the data-control interface, such as sway and other wlroots desktops (tested in automated X11 and sway sessions). GNOME on Wayland and Weston do not let programs read the clipboard in the background, so the window says that nothing can be recorded there; choose a GNOME on Xorg session to use it.
 
 Copies that a password manager marks as secret are not recorded. Many applications set no such mark, so turn history off before copying secrets from them. The history window needs GTK 3. [Clipboard history guide](docs/CLIPBOARD_HISTORY.md)
 

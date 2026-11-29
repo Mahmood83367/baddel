@@ -148,7 +148,7 @@ that says it accepts a direct edit and then ignores it. Baddel then selects
 exactly the text to replace, checks the selection, pastes the correction, and
 restores your clipboard.
 
-From 0.2.3 it is not a way into a field that Accessibility cannot write to at
+From 0.3.0 it is not a way into a field that Accessibility cannot write to at
 all. Version 0.2.2 accepted any text element whose text could be read and
 whose selection could be set, and that description fits text that is only
 shown just as well as a text box: a terminal's scrollback, a log, the

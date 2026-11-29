@@ -73,7 +73,7 @@ shows a short note pointing here, and that is all.
 
 Version 0.2.2 did not do this on macOS when the paste option was on: it took
 the scrollback for a field and pasted converted text at the prompt. That is
-fixed in 0.2.3; if you are still on 0.2.2, turn **Paste fallback** off in
+fixed in 0.3.0; if you are still on 0.2.2, turn **Paste fallback** off in
 Baddel's Settings until you have upgraded.
 
 Text in a terminal is corrected only through the two integrations below,
