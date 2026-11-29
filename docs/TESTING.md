@@ -5,6 +5,27 @@ means the check produced the expected text or the expected refusal; nothing
 here is inferred. The first part covers what 0.2.0 added; the sections after
 it are the 0.1.0 record, which still applies.
 
+## Linux: Baddel Settings, start at sign-in, history shortcut (not yet released)
+
+`linux/scripts/settings-check.sh`, in three throwaway sessions that share one
+temporary home folder, operated through the accessibility bus and `xdotool`;
+the same in CI and in an Ubuntu 24.04 container while it was written:
+
+| Check | Result |
+|---|---|
+| X11 (Openbox): Baddel Settings opens; start at sign-in is off on a new account; ticking it writes `~/.config/autostart/app.baddel.Baddel.desktop`, unticking removes it | Passed |
+| History off until ticked; ticking turns it on (`clipboard.json`); `settings.json` is never written | Passed |
+| The history shortcut box shows `Alt+Shift+v`; a key without Ctrl, Alt or Super is refused; the correction shortcut is refused; another one is stored | Passed |
+| "Baddel is not running" is shown; **Start Baddel now** starts it; the window notices; history records; `--quit` stops it | Passed |
+| **A new X11 session** (new D-Bus, display and runtime folder) runs the autostart entries as a sign-in does (`dex --autostart`): Baddel starts, holds the correction and the history shortcut separately, and records | Passed |
+| `Alt+Shift+V` opens Clipboard History, is not taken for a correction, and a second press opens no second window | Passed |
+| Wayland (headless sway): the same window works; it says to bind `baddel --clipboard-history` and `baddel --trigger` in the desktop's settings instead of grabbing | Passed |
+
+The install check also covers the Baddel Settings menu entry (valid, removed on
+uninstall, refused if someone else's file is there) and `install.sh --autostart`
+/ `--no-autostart`. Not tested: a display manager login on a real desktop
+(GNOME, KDE Plasma, Xfce), which run the same autostart folder.
+
 ## Added in 0.3.0: Linux clipboard history
 
 Everything below used synthetic text, generated images and temporary files
