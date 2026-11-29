@@ -16,4 +16,9 @@
     <!-- The platform-independent core is shared with the Windows app. -->
     <ProjectReference Include="..\..\..\windows\src\Baddel.Core\Baddel.Core.csproj" />
   </ItemGroup>
+  <!-- A TEST build only: -p:BaddelTestUpdateKey=<base64 public key> makes this build also trust
+       that disposable update-manifest key (see UpdateTrust). Release packaging never sets it. -->
+  <ItemGroup Condition="'$(BaddelTestUpdateKey)' != ''">
+    <AssemblyMetadata Include="BaddelTestUpdateKey" Value="$(BaddelTestUpdateKey)" />
+  </ItemGroup>
 </Project>

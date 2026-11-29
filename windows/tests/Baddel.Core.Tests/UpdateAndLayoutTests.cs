@@ -188,3 +188,41 @@ public class LayoutValidatorTests
         }
     }
 }
+
+public sealed class UpdateTrustTests
+{
+    /// <summary>
+    /// A build without the TEST property (the test host here, like every release build)
+    /// trusts exactly the production list, which is empty, and fetches only from GitHub.
+    /// </summary>
+    [Fact]
+    public void ABuildWithoutTheTestPropertyTrustsOnlyTheProductionList()
+    {
+        Assert.False(UpdateTrust.IsTestBuild);
+        Assert.Same(UpdateManifest.TrustedKeys, UpdateTrust.Keys);
+        Assert.Empty(UpdateTrust.Keys);
+        Assert.False(UpdateManifest.AutomaticInstallationPossible);
+        var previous = Environment.GetEnvironmentVariable("BADDEL_UPDATE_TEST_ORIGIN");
+        Environment.SetEnvironmentVariable("BADDEL_UPDATE_TEST_ORIGIN", "http://127.0.0.1:18765");
+        try
+        {
+            Assert.Null(UpdateTrust.TestOrigin);
+            Assert.Equal(UpdateCheck.ReleasesApi, UpdateTrust.Rewrite(UpdateCheck.ReleasesApi));
+            const string download = "https://github.com/Mahmood83367/baddel/releases/download/v9.9.9/Baddel-9.9.9-windows-x64-setup.exe";
+            Assert.Equal(download, UpdateTrust.Rewrite(download));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("BADDEL_UPDATE_TEST_ORIGIN", previous);
+        }
+    }
+
+    [Fact]
+    public void TheWindowsInstallerIsItsOwnKindOfPackage()
+    {
+        Assert.Equal("Baddel-1.2.3-windows-x64-setup.exe", UpdatePackageKind.WindowsSetup.FileName("1.2.3"));
+        Assert.Equal("windows-setup", UpdatePackageKind.WindowsSetup.ManifestPlatform());
+        Assert.False(UpdatePackageKind.WindowsSetup.HasPlatformSignature());
+        Assert.Equal("Baddel-1.2.3-windows-x64.zip", UpdatePackageKind.WindowsPortable.FileName("1.2.3"));
+    }
+}

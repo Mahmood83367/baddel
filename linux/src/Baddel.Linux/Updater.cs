@@ -60,27 +60,146 @@ public static class LinuxUpdater
         return programPath == DebProgramPath && dpkgOwnsBaddel ? LinuxInstallKind.Deb : LinuxInstallKind.Folder;
     }
 
+    /// <summary>What this copy can do about an update: its kind, the package it takes, and an obstacle if any.</summary>
+    public sealed record Situation(LinuxInstallKind Kind, UpdatePackageKind PackageKind, string Home);
+
+    public static Situation Here()
+    {
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var kind = Kind(Environment.ProcessPath, home, File.Exists("/var/lib/dpkg/info/baddel.list"));
+        return new Situation(kind, kind == LinuxInstallKind.Deb ? UpdatePackageKind.LinuxDeb : UpdatePackageKind.LinuxArchive, home);
+    }
+
+    /// <summary>Why the offer cannot be installed from inside Baddel here, or null.</summary>
+    public static string? Obstacle(UpdateOfferResult offer, Situation here) =>
+        offer.Kind == UpdateOfferKind.ManualOnly
+            ? UpdateOffer.Describe(offer.Reason)
+            : here.Kind == LinuxInstallKind.Folder
+                ? "This copy runs from a folder that Baddel did not install, so it is not replaced."
+                : null;
+
+    public static string Describe(PreparedUpdate prepared) => prepared.Failure switch
+    {
+        UpdateFailure.Cancelled => "Cancelled. Nothing was installed.",
+        UpdateFailure.Network => "The update could not be downloaded. Nothing was installed.",
+        UpdateFailure.Manifest => $"The update was refused: {UpdateOffer.Describe(prepared.ManifestFailure ?? ManifestFailure.Malformed)}. Nothing was installed.",
+        UpdateFailure.PackageMismatch => "The download is not the file this release describes, so it was deleted. Nothing was installed.",
+        _ => "The download could not be saved. Nothing was installed.",
+    };
+
+    /// <summary>The program that runs PackageKit's command-line client, if this system has it.</summary>
+    public static string? PackageKit() => FindOnPath("pkcon");
+
+    private static string? FindOnPath(string name) =>
+        (Environment.GetEnvironmentVariable("PATH") ?? "/usr/bin:/bin").Split(':', StringSplitOptions.RemoveEmptyEntries)
+            .Select(folder => Path.Combine(folder, name)).FirstOrDefault(File.Exists);
+
+    /// <summary>
+    /// Installs a verified, downloaded update in the way that belongs to this copy, and
+    /// starts the new version if Baddel was running. Returns whether it is installed and
+    /// what to tell the user.
+    ///
+    /// A per-user installation runs the new version's own install.sh, keeping a copy of the
+    /// old one until the new one answers (see <see cref="ApplyUserInstall"/>). A .deb is
+    /// handed to the package manager through PackageKit, whose own authorization dialog
+    /// asks for the administrator's approval; Baddel never runs anything as root itself.
+    /// Without PackageKit, the command to run is given instead.
+    /// </summary>
+    public static (bool Installed, string Message) InstallPrepared(
+        PreparedUpdate prepared, InstallablePackage package, Situation here, UpdateChannel channel, string version)
+    {
+        var wasRunning = TriggerChannel.Send("ping");
+        if (here.Kind == LinuxInstallKind.Deb)
+        {
+            var manual = $"Install it with your package manager:  sudo apt install {prepared.File}";
+            if (PackageKit() is not { } pkcon)
+            {
+                return (false, "This Baddel was installed from a .deb, which your package manager owns, and PackageKit is not available here. " + manual);
+            }
+            var code = RunAttached(pkcon, "--noninteractive", "install-local", prepared.File!);
+            if (code != 0) return (false, $"The package manager did not install it (PackageKit exit {code}). " + manual);
+            UpdateState.Clear(Directory);
+            return (true, $"Baddel {package.Version} was installed by your package manager." + Restart(wasRunning, "/usr/bin/baddel"));
+        }
+
+        var stagedParent = Path.Combine(Directory, StagedName);
+        PortableUpdate.DeleteFolder(stagedParent);
+        var staged = PortableUpdate.Unpack(prepared.File!, stagedParent, package);
+        if (staged is null)
+        {
+            PortableUpdate.DeleteFolder(stagedParent);
+            UpdateState.Clear(Directory);
+            return (false, "The package did not pass its checks after unpacking, so it was deleted. Nothing was installed.");
+        }
+        // Written before anything is changed, so a later start knows what was going on.
+        UpdateState.For(package, UpdateStage.Installing, version, channel).Save(Directory);
+        var error = ApplyUserInstall(staged, here.Home, package.Version, Directory);
+        if (error is not null) return (false, error);
+        UpdateState.Clear(Directory);
+        PortableUpdate.DeleteFolder(stagedParent);
+        return (true, $"Baddel {package.Version} is installed. Your settings and Start at login are unchanged."
+            + Restart(wasRunning, Path.Combine(UserInstallFolder(here.Home), "baddel")));
+    }
+
+    /// <summary>Starts the new Baddel when the old one was running (installing stopped it), detached from this process.</summary>
+    private static string Restart(bool wasRunning, string program)
+    {
+        if (!wasRunning) return string.Empty;
+        TriggerChannel.Send("quit");
+        for (var attempt = 0; attempt < 30 && TriggerChannel.Send("ping"); attempt++) Thread.Sleep(100);
+        try
+        {
+            var info = new ProcessStartInfo("/bin/sh") { UseShellExecute = false };
+            const string script = "if command -v setsid >/dev/null 2>&1; then setsid -f \"$0\" >/dev/null 2>&1 </dev/null; else \"$0\" >/dev/null 2>&1 </dev/null & fi";
+            foreach (var argument in new[] { "-c", script, program }) info.ArgumentList.Add(argument);
+            using var process = Process.Start(info);
+            process?.WaitForExit(5000);
+        }
+        catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            return " Start it again from your applications menu.";
+        }
+        for (var attempt = 0; attempt < 50 && !TriggerChannel.Send("ping"); attempt++) Thread.Sleep(100);
+        return TriggerChannel.Send("ping") ? " Baddel was started again." : " Start it again from your applications menu.";
+    }
+
+    /// <summary>Runs a program in this terminal (so PackageKit can ask for authorization there or in a dialog).</summary>
+    private static int RunAttached(string program, params string[] arguments)
+    {
+        try
+        {
+            var info = new ProcessStartInfo(program) { UseShellExecute = false };
+            foreach (var argument in arguments) info.ArgumentList.Add(argument);
+            using var process = Process.Start(info);
+            if (process is null) return -1;
+            process.WaitForExit();
+            return process.ExitCode;
+        }
+        catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            return -1;
+        }
+    }
+
     public static int Run(string[] arguments, string version)
     {
         var channel = UpdateCheck.ParseChannel(arguments.Skip(1).FirstOrDefault(a => !a.StartsWith("--", StringComparison.Ordinal))) ?? UpdateChannel.Stable;
         var assumeYes = arguments.Contains("--yes");
-        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        var kind = Kind(Environment.ProcessPath, home, File.Exists("/var/lib/dpkg/info/baddel.list"));
-        var packageKind = kind == LinuxInstallKind.Deb ? UpdatePackageKind.LinuxDeb : UpdatePackageKind.LinuxArchive;
+        var here = Here();
 
-        if (kind == LinuxInstallKind.UserInstall && !EnsurePrivate(Directory))
+        if (here.Kind == LinuxInstallKind.UserInstall && !EnsurePrivate(Directory))
         {
             Console.Error.WriteLine($"{Directory} is not a private folder of yours, so Baddel does not keep an update there. Nothing was changed.");
             return 1;
         }
         // An update that was cut off earlier is dealt with before anything new starts.
-        var (recovery, recovered) = Recover(home, Directory);
+        var (recovery, recovered) = Recover(here.Home, Directory);
         if (recovered is not null) Console.WriteLine(recovered);
         if (recovery == Recovery.Failed) return 1;
 
         using var transport = new HttpUpdateTransport(version);
-        var flow = new UpdateFlow(transport, UpdateManifest.TrustedKeys, version, Directory);
-        var offer = flow.OfferAsync(channel, packageKind).GetAwaiter().GetResult();
+        var flow = new UpdateFlow(transport, UpdateTrust.Keys, version, Directory);
+        var offer = flow.OfferAsync(channel, here.PackageKind).GetAwaiter().GetResult();
         if (offer is null)
         {
             Console.Error.WriteLine("The release list could not be read. Check your connection and try again.");
@@ -94,14 +213,9 @@ public static class LinuxUpdater
             return 0;
         }
         Console.WriteLine($"Baddel {offer.Latest} is available. You have {version}.");
-        var obstacle = offer.Kind == UpdateOfferKind.ManualOnly
-            ? UpdateOffer.Describe(offer.Reason)
-            : kind == LinuxInstallKind.Folder
-                ? "This copy runs from a folder that Baddel did not install, so it is not replaced."
-                : null;
-        if (obstacle is not null || offer.Package is not { } package)
+        if (Obstacle(offer, here) is { } obstacle || offer.Package is not { } package)
         {
-            Console.WriteLine(obstacle);
+            Console.WriteLine(Obstacle(offer, here));
             Console.WriteLine($"Download it from: {offer.ReleasePage}");
             return 0;
         }
@@ -118,57 +232,25 @@ public static class LinuxUpdater
             cancel.Cancel();
         };
         var prepared = flow.PrepareAsync(package, channel, "x64", Environment.OSVersion.Version.ToString(2), null, cancel.Token).GetAwaiter().GetResult();
-        if (prepared.Failure is { } failure)
+        if (prepared.Failure is not null)
         {
-            Console.Error.WriteLine(failure switch
-            {
-                UpdateFailure.Cancelled => "Cancelled. Nothing was installed.",
-                UpdateFailure.Network => "The update could not be downloaded. Nothing was installed.",
-                UpdateFailure.Manifest => $"The update was refused: {UpdateOffer.Describe(prepared.ManifestFailure ?? ManifestFailure.Malformed)}. Nothing was installed.",
-                UpdateFailure.PackageMismatch => "The download is not the file this release describes, so it was deleted. Nothing was installed.",
-                _ => "The download could not be saved. Nothing was installed.",
-            });
+            Console.Error.WriteLine(Describe(prepared));
             return 1;
         }
         Console.WriteLine($"Downloaded and verified: {prepared.File}");
 
-        if (kind == LinuxInstallKind.Deb)
-        {
-            // The package manager owns the installed files; it installs the update.
-            Console.WriteLine("This Baddel was installed from a .deb. Install the update with your package manager:");
-            Console.WriteLine($"  sudo apt install {prepared.File}");
-            Console.WriteLine("Baddel does not run that for you. Your settings are kept.");
-            return 0;
-        }
-
         if (!assumeYes)
         {
-            Console.Write($"Install it now into {UserInstallFolder(home)}? A running Baddel is stopped. [y/N] ");
+            Console.Write(here.Kind == LinuxInstallKind.Deb
+                ? PackageKit() is null
+                    ? "Show how to install it with your package manager? [y/N] "
+                    : "Hand it to your package manager (PackageKit) now? Your system asks for an administrator's approval. [y/N] "
+                : $"Install it now into {UserInstallFolder(here.Home)}? A running Baddel is restarted. [y/N] ");
             if (Console.ReadLine()?.Trim().ToLowerInvariant() is not ("y" or "yes")) return 0;
         }
-        var stagedParent = Path.Combine(Directory, StagedName);
-        PortableUpdate.DeleteFolder(stagedParent);
-        var staged = PortableUpdate.Unpack(prepared.File!, stagedParent, package);
-        if (staged is null)
-        {
-            PortableUpdate.DeleteFolder(stagedParent);
-            UpdateState.Clear(Directory);
-            Console.Error.WriteLine("The package did not pass its checks after unpacking, so it was deleted. Nothing was installed.");
-            return 1;
-        }
-        // Written before anything is changed, so a later start knows what was going on.
-        UpdateState.For(package, UpdateStage.Installing, version, channel).Save(Directory);
-        var error = ApplyUserInstall(staged, home, package.Version, Directory);
-        if (error is not null)
-        {
-            Console.Error.WriteLine(error);
-            return 1;
-        }
-        UpdateState.Clear(Directory);
-        PortableUpdate.DeleteFolder(stagedParent);
-        Console.WriteLine($"Baddel {package.Version} is installed. Your settings and Start at login are unchanged.");
-        Console.WriteLine("If Baddel was running it was stopped; start it again with: baddel");
-        return 0;
+        var (installed, message) = InstallPrepared(prepared, package, here, channel, version);
+        (installed ? Console.Out : Console.Error).WriteLine(message);
+        return installed ? 0 : 1;
     }
 
     public const string PreviousName = "previous";

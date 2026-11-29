@@ -16,13 +16,19 @@
   For checks only: build a package that reports this version instead of the
   one in the VERSION file. Never publish such a package.
 
+.PARAMETER TestUpdateKey
+  For checks only, and only together with -CheckVersion: a disposable public key
+  (base64 DER) that this TEST build also trusts for update manifests, so the
+  in-app update can be exercised against a local test server. Never publish
+  such a package.
+
 .NOTES
   Signing is opt-in and uses only a certificate you already have. Set
   BADDEL_SIGN_THUMBPRINT to the thumbprint of a code-signing certificate in
   your certificate store (signtool.exe must be on PATH). Without it the
   executable is not signed, and README.txt in the ZIP says so.
 #>
-param([string]$Dotnet = "dotnet", [string]$CheckVersion = "")
+param([string]$Dotnet = "dotnet", [string]$CheckVersion = "", [string]$TestUpdateKey = "")
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $version = (Get-Content (Join-Path $root "VERSION") -Raw).Trim()
@@ -32,6 +38,10 @@ $version = (Get-Content (Join-Path $root "VERSION") -Raw).Trim()
 # parameter must not be called "Version".)
 $versionArguments = @()
 if ($CheckVersion) { $version = $CheckVersion; $versionArguments = @("-p:Version=$CheckVersion") }
+if ($TestUpdateKey) {
+  if (-not $CheckVersion) { throw "-TestUpdateKey is only for check packages built with -CheckVersion." }
+  $versionArguments += "-p:BaddelTestUpdateKey=$TestUpdateKey"
+}
 $name = "Baddel-$version-windows-x64"
 $dist = Join-Path $root "dist"
 $stage = Join-Path $dist $name

@@ -27,9 +27,11 @@ public sealed class HttpUpdateTransport : IUpdateTransport, IDisposable
 
     public async Task<Stream?> OpenAsync(string url, CancellationToken cancellation)
     {
-        if (!url.StartsWith("https://", StringComparison.Ordinal)) return null;
+        var original = url;
+        url = UpdateTrust.Rewrite(url);
+        if (!url.StartsWith("https://", StringComparison.Ordinal) && (UpdateTrust.TestOrigin is not { } origin || !url.StartsWith(origin + "/", StringComparison.Ordinal))) return null;
         var request = new HttpRequestMessage(HttpMethod.Get, url);
-        if (url == UpdateCheck.ReleasesApi) request.Headers.TryAddWithoutValidation("Accept", "application/vnd.github+json");
+        if (original == UpdateCheck.ReleasesApi) request.Headers.TryAddWithoutValidation("Accept", "application/vnd.github+json");
         var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellation).ConfigureAwait(false);
         if (response.StatusCode != HttpStatusCode.OK)
         {
