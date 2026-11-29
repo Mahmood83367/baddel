@@ -113,6 +113,12 @@ Off until you turn it on. History stays on your computer.
 
 History stays on your Mac and holds up to 100 recent items. Use **Clear Recent** to clear those items and **Delete** to remove a saved file copy.
 
+**Windows** (from the next release)
+
+1. Open **Clipboard History…** from Baddel's icon by the clock, or press `Alt+Shift+V`. Tick **Keep clipboard history on this computer**.
+2. Copy as usual; find an entry, choose **Copy**, then paste with `Ctrl+V`. **Keep File Copy**, **Delete** and **Clear Recent** work as on macOS.
+3. History is kept in `%LOCALAPPDATA%\Baddel\Clipboard`, readable by your account only. Copies that a program marks as not for clipboard history (as password managers do) are not recorded. Windows' own `Win+V` history is separate.
+
 **Linux** (prototype, from 0.3.0)
 
 1. Open **Baddel Clipboard History** from your applications menu, or run `baddel --clipboard-history`. Tick **Keep clipboard history on this computer**.

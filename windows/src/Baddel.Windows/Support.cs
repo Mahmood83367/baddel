@@ -102,6 +102,15 @@ public sealed class AppSettings
 
     public DateTime? LastAutomaticUpdateCheckUtc { get; set; }
 
+    /// <summary>Clipboard history: off until the user turns it on in the Clipboard History window.</summary>
+    public bool ClipboardHistory { get; set; }
+
+    /// <summary>The shortcut that opens Clipboard History (the Windows form of the Mac's ⌥⇧V). Empty: none.</summary>
+    public string ClipboardShortcut { get; set; } = "Alt+Shift+V";
+
+    /// <summary>The Clipboard History shortcut, or null when there is none or it is not usable.</summary>
+    public HotKey? ClipboardHotKey => HotKey.TryParse(ClipboardShortcut, out var parsed) && parsed != HotKey ? parsed : null;
+
     public UpdateChannel Channel => UpdateCheck.ParseChannel(UpdateChannel) ?? Baddel.Core.UpdateChannel.Stable;
 
     /// <summary>Where a user can place their own layout files.</summary>
