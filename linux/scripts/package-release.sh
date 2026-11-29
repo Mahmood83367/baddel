@@ -55,7 +55,8 @@ Install  (optional; Baddel also runs straight from this folder)
     sudo apt install ./baddel_${VERSION}_amd64.deb     remove: sudo apt remove baddel
   Any distribution, for your user only, without root:
     ./install.sh        installs to ~/.local/opt/baddel and links ~/.local/bin/baddel
-    ~/.local/opt/baddel/uninstall.sh      removes it; your settings are kept
+    ~/.local/opt/baddel/uninstall.sh      removes it; your settings and clipboard history are kept
+    ~/.local/opt/baddel/uninstall.sh --purge   also removes those
   Start at login (off unless you turn it on):
     baddel --autostart enable | disable | status
 
@@ -89,6 +90,23 @@ In a terminal  (opt-in; works without the desktop parts above)
   sent for you.
   Baddel does not switch the keyboard layout in a terminal.
 
+Clipboard history  (off until you turn it on)
+  Open "Baddel Clipboard History" from your applications menu (installed by
+  the .deb or install.sh), or run:  ./baddel --clipboard-history
+  Tick "Keep clipboard history on this computer". While Baddel is running,
+  new copies of text, images and files are recorded; nothing copied earlier
+  is. Search, Copy, Keep File Copy..., Delete... and Clear Recent... work as
+  on macOS. The same switch from a terminal:  ./baddel --clipboard on | off | status
+  Works in X11 sessions, and on Wayland desktops that offer the data-control
+  interface (sway and other wlroots desktops). GNOME on Wayland and Weston do
+  not offer it: the window says so and nothing is recorded there.
+  Needs libxfixes3, and GTK 3 (libgtk-3-0) for the window.
+  Stored in ~/.local/share/baddel/clipboard, readable by you only: up to 100
+  recent entries, text up to 256 KB, images up to 8 MB each and 64 MB in all,
+  and file paths (Keep File Copy saves the files themselves).
+  Copies that a password manager marks as secret (x-kde-passwordManagerHint)
+  are never recorded; applications that set no marker are recorded.
+
 Settings  (~/.config/baddel/settings.json, all optional)
   {
     "Shortcut": "Ctrl+Alt+space",
@@ -113,6 +131,9 @@ Settings  (~/.config/baddel/settings.json, all optional)
 What was tested
   Only this: Ubuntu 24.04 on a GitHub-hosted runner, in an X11 session under
   Xvfb with the openbox window manager, against a GTK 3 text entry.
+  Clipboard history: the same X11 session, a headless sway (Wayland with
+  data-control), and headless GNOME Mutter and Weston (Wayland without it),
+  with synthetic text, images and files only.
   Not tested: any real desktop (GNOME, KDE Plasma, others), any Wayland
   session, the trigger path on Wayland, other toolkits and applications
   (Qt, browsers, Electron, LibreOffice, terminals), and other distributions.
@@ -120,7 +141,9 @@ What was tested
 Privacy and safety
   Baddel grabs only its one shortcut combination. It reads no input devices,
   needs no root, and changes no display security setting. Password fields are
-  skipped. Nothing is sent anywhere and no text is logged.
+  skipped. Nothing is sent anywhere and no text is logged. Corrections never
+  use the clipboard; clipboard history, if you turn it on, runs as a separate
+  process and keeps what it records on this computer only.
 
 Verify this download
   sha256sum -c SHA256SUMS.txt      (run inside this folder)

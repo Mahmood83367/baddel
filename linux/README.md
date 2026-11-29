@@ -111,14 +111,27 @@ baddel --focus-report 3     # click into the field during the three seconds
 It lists the applications on the bus, their toolkit, and each focused element
 with its role and whether Baddel can edit it. It never reads text.
 
-There is no clipboard or paste path in the Linux build: text is written only
+The text correction has no clipboard or paste path: text is written only
 through the accessibility interface, and a field that does not accept that is
 refused.
 
+## Clipboard history
+
+Optional, and off until you turn it on: open **Baddel Clipboard History** from
+the applications menu (or `baddel --clipboard-history`) and tick **Keep
+clipboard history on this computer**. While Baddel runs, new copies of text,
+images and files are recorded in `~/.local/share/baddel/clipboard`, readable by
+you only. It works in X11 sessions and on Wayland desktops that offer the
+data-control interface (sway and other wlroots desktops); GNOME on Wayland and
+Weston do not offer it, and the window says so. It runs as a separate process
+and has nothing to do with the correction. Details, limits and privacy:
+[clipboard history guide](../docs/CLIPBOARD_HISTORY.md#linux).
+
 ## Prerequisites
 
-64-bit x86 Linux with glibc; `libx11-6`, `libxkbcommon0`, `xkb-data`,
-`libatspi2.0-0`, `at-spi2-core`, and `setxkbmap` (`x11-xkb-utils`);
+64-bit x86 Linux with glibc; `libx11-6`, `libxfixes3`, `libxkbcommon0`, `xkb-data`,
+`libatspi2.0-0`, `at-spi2-core`, and `setxkbmap` (`x11-xkb-utils`); GTK 3
+(`libgtk-3-0`) for the clipboard history window;
 accessibility enabled in the desktop. For layout switching, English and Arabic
 configured as XKB groups of the session (`setxkbmap -layout us,ara`).
 

@@ -97,19 +97,31 @@ On Windows use `C:\path\to\Baddel\Baddel.exe --fix-draft`, on Linux `/path/to/Ba
 
 [Terminal guide, settings and limits](docs/TERMINAL.md)
 
-## Clipboard history on macOS
+## Clipboard history
+
+Off until you turn it on. History stays on your computer.
+
+**macOS**
 
 1. Open **Clipboard History** from the menu bar or press `⌥⇧V`. Enable **Keep clipboard history on this Mac**.
 2. Copy text, images, or files as usual. To retrieve an entry, open the history and choose **Copy**, then paste it in your app with `⌘V`.
 3. To keep a standalone copy of a file even if you delete the original, choose **Keep File Copy**.
 
-History stays on your Mac and holds up to 100 recent items. Use **Clear Recent** to clear those items and **Delete** to remove a saved file copy. [Clipboard history guide](docs/CLIPBOARD_HISTORY.md)
+History stays on your Mac and holds up to 100 recent items. Use **Clear Recent** to clear those items and **Delete** to remove a saved file copy.
+
+**Linux** (prototype, in the next release)
+
+1. Open **Baddel Clipboard History** from your applications menu, or run `baddel --clipboard-history`. Tick **Keep clipboard history on this computer**.
+2. While Baddel is running, copy text, images or files as usual. Open the history, find an entry and choose **Copy**, then paste with `Ctrl+V`. **Keep File Copy**, **Delete** and **Clear Recent** work as on macOS.
+3. It records in X11 sessions and on Wayland desktops that offer the data-control interface, such as sway and other wlroots desktops. GNOME on Wayland does not let programs read the clipboard in the background, so the window says that nothing can be recorded there; a GNOME on Xorg session works.
+
+Copies that a password manager marks as secret are not recorded. Many applications set no such mark, so turn history off before copying secrets from them. The history window needs GTK 3. [Clipboard history guide](docs/CLIPBOARD_HISTORY.md)
 
 ## Layouts, updates, and privacy
 
 - **Layouts.** Settings support common Arabic and English layouts, including Arabic–PC and British on macOS and Arabic (101), Arabic (102), US and United Kingdom on Windows. You can also add a custom JSON layout file, which Baddel checks before using it. [Layout guide](docs/LAYOUTS.md)
 - **Updates.** Choose **Check for Updates** from the menu on macOS or Windows, or run `./baddel --check-updates stable` on Linux. macOS and Windows can check once a day if you enable it. Choose **Stable releases and previews** in Settings to include pre-releases. The current version lets you download and install new releases manually. [Updates guide](docs/UPDATES.md)
-- **Privacy.** Corrections run on your computer when you press the shortcut. Optional clipboard history stays on your Mac. Update checks contact GitHub for release information.
+- **Privacy.** Corrections run on your computer when you press the shortcut. Optional clipboard history stays on your computer. Update checks contact GitHub for release information.
 
 ## Contribute and license
 
