@@ -63,7 +63,13 @@ program it ever runs is the Baddel inside its own installation folder. For RPM-b
 route for now; a package for them would be a thin wrapper around the same
 layout as the `.deb`, and has not been built or tested.
 
-**Start at login** is off until you turn it on:
+**Baddel Settings** (`baddel --settings`, "Baddel Settings" in the
+applications menu) is a small window for what otherwise needs a command: start
+at sign-in, clipboard history and its shortcut, and whether Baddel is running,
+with a button to start it. The correction settings stay in `settings.json`.
+
+**Start at login** is off until you turn it on, in Baddel Settings, by answering
+yes when `./install.sh` asks (or `./install.sh --autostart`), or:
 
 ```bash
 baddel --autostart enable      # or: disable, status

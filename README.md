@@ -73,7 +73,7 @@ sudo apt install ./baddel_0.3.0_amd64.deb
 Then:
 
 1. Start Baddel from the application menu, or run `baddel`. On X11 it holds the shortcut `Ctrl+Alt+Space` itself. On Wayland it cannot: bind a shortcut in your desktop's keyboard settings to `baddel --trigger`, and switch the layout yourself.
-2. To start it at every login, run `baddel --autostart enable`. It is off until you do; `baddel --autostart disable` turns it off again.
+2. To start it at every sign-in, tick **Start Baddel when you sign in** in **Baddel Settings** (in the application menu), or run `baddel --autostart enable`. It is off until you turn it on. `./install.sh` also asks, and `./install.sh --autostart` turns it on without asking. (**Baddel Settings** and the `install.sh` question are new after 0.3.0; in 0.3.0 use the command.)
 3. To remove Baddel: `sudo apt remove baddel`, or `~/.local/opt/baddel/uninstall.sh` for the per-user install. Your settings in `~/.config/baddel` are kept either way.
 
 Baddel edits fields through the desktop's accessibility service. GTK 3 and GTK 4 fields are tested. Qt and KDE applications describe their fields only while the desktop's accessibility switch is on, so Baddel turns that switch on when it starts and leaves it on until you log out; set `"EnableDesktopAccessibility": false` in `~/.config/baddel/settings.json` to prevent that. If a field is refused, `baddel --focus-report 3` says what Baddel can see in the field you click into. Testing so far is automated, on Ubuntu 24.04; no real desktop session has been tried. [Linux guide, limits and what was tested](linux/README.md)
@@ -130,7 +130,7 @@ History stays on your Mac and holds up to 100 recent items. Use **Clear Recent**
 **Linux** (prototype, from 0.3.0)
 
 1. Open **Baddel Clipboard History** from your applications menu, or run `baddel --clipboard-history`. Tick **Keep clipboard history on this computer**.
-2. While Baddel is running, copy text, images or files as usual. Open the history, find an entry and choose **Copy**, then paste with `Ctrl+V`. **Keep File Copy**, **Delete** and **Clear Recent** work as on macOS.
+2. While Baddel is running, copy text, images or files as usual. Open the history (on X11 also with `Alt+Shift+V`, which you can change in **Baddel Settings**; on Wayland bind `baddel --clipboard-history` to a key in your desktop's settings), find an entry and choose **Copy**, then paste with `Ctrl+V`. **Keep File Copy**, **Delete** and **Clear Recent** work as on macOS.
 3. It records in X11 sessions and on Wayland desktops that offer the data-control interface, such as sway and other wlroots desktops (tested in automated X11 and sway sessions). GNOME on Wayland and Weston do not let programs read the clipboard in the background, so the window says that nothing can be recorded there; choose a GNOME on Xorg session to use it.
 
 Copies that a password manager marks as secret are not recorded. Many applications set no such mark, so turn history off before copying secrets from them. The history window needs GTK 3. [Clipboard history guide](docs/CLIPBOARD_HISTORY.md)

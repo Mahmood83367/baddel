@@ -372,6 +372,12 @@ public sealed class Session
     private ILayoutSwitcher switcher = new NoLayoutSwitcher();
     // The clipboard recorder is a separate process; this only starts it. See ClipboardMonitor.
     private System.Diagnostics.Process? clipboardRecorder;
+    // The Clipboard History shortcut: a grab of its own, which only opens the window.
+    private int historyKeycode;
+    private uint historyModifiers;
+    private bool historyKeyDown;
+    private long historyOpenedAt;
+    private string historyShortcutMode = "none";
 
     private IEditableField? captured;
     private long? timerDeadline;
@@ -442,6 +448,7 @@ public sealed class Session
                 X11.XSetErrorHandler(errorHandler);
                 switcher = new XkbGroupSwitcher(display, sessionGroups, latinGroup, arabicGroup);
                 shortcutMode = GrabShortcut() ? "x11-grab" : "trigger-only(shortcut-unavailable)";
+                historyShortcutMode = GrabHistoryShortcut();
                 CreatePopup();
             }
         }
@@ -451,7 +458,8 @@ public sealed class Session
         Say($"status=ready session={(IsWayland ? "wayland" : display != IntPtr.Zero ? "x11" : "none")} shortcut={shortcutMode} "
             + $"desktopAccessibility={accessibility} "
             + $"layouts={pair.Latin.Id},{pair.Arabic.Id} "
-            + $"xkbGroups={string.Join("|", sessionGroups.Select(g => g.Variant.Length > 0 ? $"{g.Layout}({g.Variant})" : g.Layout))}");
+            + $"xkbGroups={string.Join("|", sessionGroups.Select(g => g.Variant.Length > 0 ? $"{g.Layout}({g.Variant})" : g.Layout))} "
+            + $"historyShortcut={(display != IntPtr.Zero ? historyShortcutMode : "desktop-binding")}");
 
         StartClipboardRecorder();
         try
@@ -464,8 +472,12 @@ public sealed class Session
                 {
                     if (command == "quit") return 0;
                     if (command == "undo") UndoLast();
-                    // Clipboard history was switched on or off in its window.
-                    if (command == "clipboard") StartClipboardRecorder();
+                    // Clipboard history, or its shortcut, was changed in a window.
+                    if (command == "clipboard")
+                    {
+                        StartClipboardRecorder();
+                        if (display != IntPtr.Zero) historyShortcutMode = GrabHistoryShortcut();
+                    }
                     if (command == "press")
                     {
                         // Each trigger is one distinct press.
@@ -556,6 +568,85 @@ public sealed class Session
     }
 
     private static readonly uint[] LockVariants = { 0u, X11.LockMask, X11.Mod2Mask, X11.LockMask | X11.Mod2Mask };
+    private const uint CombinationMask = X11.ShiftMask | X11.ControlMask | X11.Mod1Mask | X11.Mod4Mask;
+
+    /// <summary>
+    /// "Ctrl+Alt+space"-style text as an X keysym name and modifiers, or null. A
+    /// combination needs Ctrl, Alt or Super, so that typing alone never matches it.
+    /// </summary>
+    public static (string Key, uint Modifiers)? ParseCombination(string text)
+    {
+        uint modifiers = 0;
+        string? keyName = null;
+        foreach (var part in text.Split('+', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+        {
+            switch (part.ToLowerInvariant())
+            {
+                case "ctrl" or "control": modifiers |= X11.ControlMask; break;
+                case "alt": modifiers |= X11.Mod1Mask; break;
+                case "shift": modifiers |= X11.ShiftMask; break;
+                case "super" or "win": modifiers |= X11.Mod4Mask; break;
+                default:
+                    if (keyName is not null) return null;
+                    keyName = part;
+                    break;
+            }
+        }
+        if (keyName is null || (modifiers & (X11.ControlMask | X11.Mod1Mask | X11.Mod4Mask)) == 0) return null;
+        return X11.XStringToKeysym(keyName) == IntPtr.Zero ? null : (keyName, modifiers);
+    }
+
+    /// <summary>
+    /// Grabs the Clipboard History shortcut (clipboard.json), releasing an earlier one.
+    /// Returns how it went: x11-grab, none, invalid, same-as-correction, or
+    /// taken-by-another-program. It is held whether or not history is recording, as on macOS.
+    /// </summary>
+    private string GrabHistoryShortcut()
+    {
+        if (historyKeycode != 0)
+        {
+            foreach (var extra in LockVariants) X11.XUngrabKey(display, historyKeycode, historyModifiers | extra, root);
+            X11.XSync(display, 0);
+            historyKeycode = 0;
+        }
+        var text = Clipboard.ClipboardSettings.Shortcut;
+        if (string.IsNullOrWhiteSpace(text)) return "none";
+        if (ParseCombination(text) is not { } combination) return "invalid";
+        var keycode = X11.XKeysymToKeycode(display, X11.XStringToKeysym(combination.Key));
+        if (keycode == 0) return "invalid";
+        if (keycode == grabbedKeycode && combination.Modifiers == grabbedModifiers) return "same-as-correction";
+        xError = false;
+        foreach (var extra in LockVariants) X11.XGrabKey(display, keycode, combination.Modifiers | extra, root, 0, X11.GrabModeAsync, X11.GrabModeAsync);
+        X11.XSync(display, 0);
+        if (xError)
+        {
+            foreach (var extra in LockVariants) X11.XUngrabKey(display, keycode, combination.Modifiers | extra, root);
+            X11.XSync(display, 0);
+            xError = false;
+            return "taken-by-another-program";
+        }
+        historyKeycode = keycode;
+        historyModifiers = combination.Modifiers;
+        return "x11-grab";
+    }
+
+    /// <summary>Opens Clipboard History as a process of its own. A held key opens it once.</summary>
+    private void OpenClipboardHistory()
+    {
+        var now = Environment.TickCount64;
+        if (now - historyOpenedAt < 700 || Environment.ProcessPath is not { } program) return;
+        historyOpenedAt = now;
+        try
+        {
+            var info = new System.Diagnostics.ProcessStartInfo(program) { UseShellExecute = false };
+            info.ArgumentList.Add("--clipboard-history");
+            System.Diagnostics.Process.Start(info)?.Dispose();
+            Say("historyShortcut=pressed");
+        }
+        catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+        }
+    }
 
     private bool SetGrab(bool grab)
     {
@@ -633,12 +724,22 @@ public sealed class Session
             X11.XNextEvent(display, out var xevent);
             switch (xevent.type)
             {
+                // The history shortcut is checked first, by key and modifiers, so it can
+                // never be taken for a correction press.
+                case X11.KeyPress when historyKeycode != 0 && xevent.detail == historyKeycode && (xevent.state & CombinationMask) == historyModifiers:
+                    if (!historyKeyDown) OpenClipboardHistory();
+                    historyKeyDown = true;
+                    break;
+                case X11.KeyRelease when historyKeycode != 0 && xevent.detail == historyKeycode && historyKeycode != grabbedKeycode:
+                    historyKeyDown = false;
+                    break;
                 case X11.KeyPress when xevent.detail == grabbedKeycode:
                     Pressed(isRepeat: keyDown);
                     keyDown = true;
                     break;
                 case X11.KeyRelease when xevent.detail == grabbedKeycode:
                     keyDown = false;
+                    historyKeyDown = false;
                     detector.Release();
                     break;
                 case X11.ButtonPress when xevent.window == popup:

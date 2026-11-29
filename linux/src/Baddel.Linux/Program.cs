@@ -35,6 +35,8 @@ internal static class Program
             // part of the text correction, and the correction never reads the clipboard.
             case "--clipboard-history":
                 return Clipboard.HistoryWindow.Run(args);
+            case "--settings":
+                return SettingsWindow.Run();
             case "--clipboard-monitor":
                 return Clipboard.ClipboardMonitor.Run(args);
             case "--clipboard":
@@ -56,6 +58,7 @@ internal static class Program
                     + "baddel --autostart status|enable|disable   start Baddel at login (off unless you enable it)\n"
                     + "baddel --focus-report [seconds]   what the accessibility bus shows as focused (no text)\n"
                     + "baddel --check-updates [stable|preview]   look for a newer release (installs nothing)\n"
+                    + "baddel --settings      open Baddel Settings (start at sign-in, clipboard history)\n"
                     + "baddel --clipboard-history   open Clipboard History\n"
                     + "baddel --clipboard status|on|off   clipboard history (off unless you turn it on)\n"
                     + "baddel --update [stable|preview] [--yes]   download a verified update; asks before each step\n"

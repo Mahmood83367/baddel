@@ -19,6 +19,7 @@ says what exists today.
 | Layout switching on GNOME / KDE / IBus / Fcitx5 | Not implemented |
 | Positioned Undo on Wayland | Not implemented |
 | Clipboard history (opt-in): X11, and Wayland through data-control | Done; tested in CI under X11, headless sway, and headless Mutter and Weston (which offer no data-control). See [CLIPBOARD_HISTORY.md](CLIPBOARD_HISTORY.md#linux) |
+| Settings window (start at sign-in, clipboard history and its shortcut) | Done; tested in CI under X11 and headless sway, and a new X11 session started Baddel from its autostart entry |
 | Real-desktop testing | Not done |
 
 ## Requirements

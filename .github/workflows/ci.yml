@@ -440,6 +440,12 @@ jobs:
             RESULTS_FILE="$PWD/dist/linux-clipboard-$compositor.txt" dbus-run-session -- xvfb-run -a -s "-screen 0 1024x768x24" \
               linux/scripts/clipboard-check.sh dist/check/Baddel-*-linux-x64-prototype/baddel "$compositor" || exit 1
           done
+      # Baddel Settings, start at sign-in and the Clipboard History shortcut: configured in
+      # one X11 session, a new X11 session that runs the autostart entries as a sign-in
+      # does, and the same window under Wayland (headless sway).
+      - name: Settings window, start at sign-in and the history shortcut
+        run: |
+          RESULTS_FILE="$PWD/dist/linux-settings.txt" linux/scripts/settings-check.sh dist/check/Baddel-*-linux-x64-prototype/baddel
       # A Debian package from the same archive, and a second one with a higher
       # version that exists only to test upgrading.
       - name: Build the Debian package
@@ -495,4 +501,5 @@ jobs:
             dist/linux-text-fidelity-wayland.txt
             dist/linux-x11-smoke-clipboard-on.txt
             dist/linux-clipboard-*.txt
+            dist/linux-settings.txt
           if-no-files-found: ignore

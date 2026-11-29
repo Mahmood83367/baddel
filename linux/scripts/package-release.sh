@@ -57,7 +57,10 @@ Install  (optional; Baddel also runs straight from this folder)
     ./install.sh        installs to ~/.local/opt/baddel and links ~/.local/bin/baddel
     ~/.local/opt/baddel/uninstall.sh      removes it; your settings and clipboard history are kept
     ~/.local/opt/baddel/uninstall.sh --purge   also removes those
-  Start at login (off unless you turn it on):
+  Settings: "Baddel Settings" in your applications menu, or: baddel --settings
+    Start at sign-in, clipboard history and its shortcut, and whether Baddel runs.
+  Start at sign-in (off unless you turn it on): tick it in Baddel Settings,
+    answer yes when ./install.sh asks (or run ./install.sh --autostart), or:
     baddel --autostart enable | disable | status
 
 Run

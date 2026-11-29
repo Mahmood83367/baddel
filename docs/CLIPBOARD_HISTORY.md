@@ -103,7 +103,17 @@ why, or that Baddel is not running.
 
 From a terminal: `baddel --clipboard on`, `off` or `status` (the status names
 the session's mechanism and the number of entries; it never prints what you
-copied). There is no keyboard shortcut of its own; you can bind
+copied). **Baddel Settings** (`baddel --settings`, in the applications menu)
+has the same switch.
+
+**Shortcut.** On X11, `Alt+Shift+V` opens Clipboard History while Baddel is
+running (the Linux form of the Mac's `⌥⇧V`). Change it, or empty it to have
+none, in **Baddel Settings**; it is stored in `~/.config/baddel/clipboard.json`.
+It is grabbed separately from the correction shortcut, may not be the same
+combination, and only opens the window: it never corrects anything, and the
+correction never opens the history. If another program already holds the
+combination, Baddel says so (`historyShortcut=taken-by-another-program`) and
+does not take it. On Wayland a program cannot hold a shortcut of its own: bind
 `baddel --clipboard-history` to a key in your desktop's keyboard settings.
 
 ### Where it works
@@ -201,7 +211,7 @@ suites, password managers), and other distributions.
 
 - Everything listed for macOS above.
 - Recording on GNOME's Wayland session (not offered by GNOME).
-- A keyboard shortcut of its own.
+- A shortcut held by Baddel itself on Wayland (bind the command instead).
 - (Windows is described below.)
 
 ## Windows
