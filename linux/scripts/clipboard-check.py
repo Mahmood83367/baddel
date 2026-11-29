@@ -42,13 +42,20 @@ def check(name, ok, detail=""):
 
 
 def wait(condition, seconds=8.0, step=0.1):
+    """Waits until condition() is true. An accessibility object that vanishes while it
+    is being read (another program on the bus exiting, say) counts as "not yet"."""
+    def attempt():
+        try:
+            return condition()
+        except Exception:
+            return None
     deadline = time.time() + seconds
     while time.time() < deadline:
-        value = condition()
+        value = attempt()
         if value:
             return value
         time.sleep(step)
-    return condition()
+    return attempt()
 
 
 def png(width, height, seed):
@@ -163,9 +170,13 @@ class Window:
     def app(self):
         desktop = self.Atspi.get_desktop(0)
         for index in range(desktop.get_child_count()):
-            child = desktop.get_child_at_index(index)
-            if child is not None and (child.get_name() or "") == "app.baddel.ClipboardHistory":
-                return child
+            try:
+                child = desktop.get_child_at_index(index)
+                if child is not None and (child.get_name() or "") == "app.baddel.ClipboardHistory":
+                    return child
+            except Exception:
+                # Another application left the bus while the list was being read.
+                continue
         return None
 
     def find(self, root, role=None, name=None, contains=None, showing=True):
