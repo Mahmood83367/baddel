@@ -16,7 +16,8 @@
 # BADDEL_DEB_VERSION overrides the version, for upgrade checks only.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-VERSION=$(tr -d '[:space:]' < VERSION)
+# BADDEL_CHECK_VERSION wraps a check archive of that version (see package-release.sh); never published.
+VERSION=${BADDEL_CHECK_VERSION:-$(tr -d '[:space:]' < VERSION)}
 DEB_VERSION="${BADDEL_DEB_VERSION:-$VERSION}"
 TARBALL="dist/Baddel-$VERSION-linux-x64-prototype.tar.gz"
 [ -f "$TARBALL" ] || { echo "Run linux/scripts/package-release.sh first: $TARBALL is missing." >&2; exit 1; }
@@ -47,6 +48,11 @@ Icon=baddel
 Terminal=false
 Categories=Utility;Accessibility;
 Keywords=keyboard;layout;Arabic;English;
+Actions=CheckForUpdates;
+
+[Desktop Action CheckForUpdates]
+Name=Check for Updates
+Exec=baddel --update-window
 DESKTOP
 
 cat > "$PKG/usr/share/applications/app.baddel.Settings.desktop" <<DESKTOP

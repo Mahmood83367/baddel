@@ -25,6 +25,7 @@ internal sealed class TrayContext : ApplicationContext
     private readonly System.Windows.Forms.Timer clipboardDelay = new() { Interval = 150 };
     private ClipboardListener? clipboardListener;
     private ClipboardHistoryForm? historyForm;
+    private CommandWindow? commands;
     private readonly StaWorker worker = new();
     private readonly FocusProvider focus = new();
     private readonly InputLanguageSwitcher switcher = new();
@@ -64,12 +65,14 @@ internal sealed class TrayContext : ApplicationContext
         icon = new NotifyIcon
         {
             Icon = TrayIcon.Create(),
-            Text = "Baddel",
+            Text = UpdateTrust.IsTestBuild ? "Baddel (TEST build: trusts a disposable update key)" : "Baddel",
             ContextMenuStrip = menu,
             Visible = true,
         };
         icon.DoubleClick += (_, _) => ShowSettings();
 
+        // "Check for updates" asked by Baddel.exe --check-for-updates-now, as from the menu.
+        commands = new CommandWindow(() => CheckForUpdates());
         timer.Tick += (_, _) => TimerFired();
         hotKeys.Pressed += HotKeyPressed;
         hotKeys.Register(settings.HotKey);
@@ -375,7 +378,7 @@ internal sealed class TrayContext : ApplicationContext
     {
         if (WindowsUpdater.InstallFolder is not { } folder) return;
         var waiting = UpdateState.Load(WindowsUpdater.Directory)?.Version;
-        switch (PortableUpdate.AtStart(folder, WindowsUpdater.Directory, Program.Version, settings.Channel, UpdatePackageKind.WindowsPortable))
+        switch (PortableUpdate.AtStart(folder, WindowsUpdater.Directory, Program.Version, settings.Channel, WindowsUpdater.Kind))
         {
             case PortableStart.Finished:
                 icon.ShowBalloonTip(6000, "Baddel", $"Baddel was updated to {Program.Version}.", ToolTipIcon.Info);
@@ -434,7 +437,7 @@ internal sealed class TrayContext : ApplicationContext
         var channel = settings.Channel;
         using var transport = new HttpUpdateTransport(Program.Version);
         var flow = WindowsUpdater.Flow(transport);
-        var offer = await flow.OfferAsync(channel, UpdatePackageKind.WindowsPortable);
+        var offer = await flow.OfferAsync(channel, WindowsUpdater.Kind);
         if (offer is null)
         {
             MessageBox.Show("The release list could not be read. Check your connection and try again.", "Baddel", MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -452,7 +455,7 @@ internal sealed class TrayContext : ApplicationContext
             return;
         }
 
-        var obstacle = offer.Kind == UpdateOfferKind.ManualOnly ? UpdateOffer.Describe(offer.Reason) : WindowsUpdater.WhyNotInPlace();
+        var obstacle = offer.Kind == UpdateOfferKind.ManualOnly ? UpdateOffer.Describe(offer.Reason) : WindowsUpdater.WhyCannotInstall();
         if (obstacle is not null || offer.Package is not { } package)
         {
             var open = MessageBox.Show(
@@ -489,8 +492,11 @@ internal sealed class TrayContext : ApplicationContext
         updateItem.Text = $"Install Baddel {package.Version}…";
 
         var install = MessageBox.Show(
-            $"Baddel {package.Version} is downloaded and verified.\n\nInstall it now? Baddel closes, replaces its files in\n"
-            + $"{WindowsUpdater.InstallFolder}\nand opens again. Your settings are kept, and the current version is kept until the new one has started.",
+            package.Kind == UpdatePackageKind.WindowsSetup
+                ? $"Baddel {package.Version} is downloaded and verified.\n\nInstall it now? Baddel closes, the Baddel installer updates it for your "
+                  + "account (no administrator rights are needed) and opens it again. Your settings and start at sign-in are kept."
+                : $"Baddel {package.Version} is downloaded and verified.\n\nInstall it now? Baddel closes, replaces its files in\n"
+                  + $"{WindowsUpdater.InstallFolder}\nand opens again. Your settings are kept, and the current version is kept until the new one has started.",
             "Baddel", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
         if (install != DialogResult.Yes) return;
 
@@ -536,9 +542,9 @@ internal sealed class TrayContext : ApplicationContext
         {
             using var transport = new HttpUpdateTransport(Program.Version);
             var flow = WindowsUpdater.Flow(transport);
-            if (await flow.OfferAsync(settings.Channel, UpdatePackageKind.WindowsPortable) is not { } offer) return;
+            if (await flow.OfferAsync(settings.Channel, WindowsUpdater.Kind) is not { } offer) return;
             NoteOffer(offer);
-            if (offer.Package is not { } package || !settings.DownloadUpdatesAutomatically || WindowsUpdater.WhyNotInPlace() is not null) return;
+            if (offer.Package is not { } package || !settings.DownloadUpdatesAutomatically || WindowsUpdater.WhyCannotInstall() is not null) return;
             var prepared = await flow.PrepareAsync(package, settings.Channel, WindowsUpdater.Arch, WindowsUpdater.OsVersion);
             if (prepared.Failure is null)
             {
@@ -597,7 +603,7 @@ internal sealed class TrayContext : ApplicationContext
             if (channelChanged && !updateBusy)
             {
                 // A package downloaded for one channel is not offered on another.
-                UpdateState.Resolve(WindowsUpdater.Directory, Program.Version, settings.Channel, UpdatePackageKind.WindowsPortable, (_, _) => true);
+                UpdateState.Resolve(WindowsUpdater.Directory, Program.Version, settings.Channel, WindowsUpdater.Kind, (_, _) => true);
                 updateItem.Text = "Check for updates…";
             }
             CheckAutomaticallyIfDue();
@@ -630,6 +636,7 @@ internal sealed class TrayContext : ApplicationContext
             clipboardDelay.Dispose();
             clipboardListener?.Dispose();
             historyForm?.Dispose();
+            commands?.Dispose();
             worker.Dispose();
             dispatcher.Dispose();
         }
@@ -692,3 +699,53 @@ internal static class TrayIcon
         return Icon.FromHandle(bitmap.GetHicon());
     }
 }
+
+/// <summary>
+/// A message-only window named "Baddel.Commands" through which another process of the same
+/// user asks the running Baddel to do what its menu does: check for updates. Only a
+/// registered message is understood, and it carries nothing.
+/// </summary>
+internal sealed class CommandWindow : NativeWindow, IDisposable
+{
+    public const string Title = "Baddel.Commands";
+    public static readonly uint CheckForUpdatesMessage = RegisterWindowMessageW("Baddel.CheckForUpdates");
+    private readonly Action checkForUpdates;
+
+    public CommandWindow(Action checkForUpdates)
+    {
+        this.checkForUpdates = checkForUpdates;
+        CreateHandle(new CreateParams { Caption = Title, Parent = new IntPtr(-3) });
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        if ((uint)m.Msg == CheckForUpdatesMessage)
+        {
+            checkForUpdates();
+            return;
+        }
+        base.WndProc(ref m);
+    }
+
+    public void Dispose()
+    {
+        if (Handle != IntPtr.Zero) DestroyHandle();
+    }
+
+    /// <summary>Asks the running Baddel to check for updates; false if none is running.</summary>
+    public static bool Send()
+    {
+        var window = FindWindowExW(new IntPtr(-3), IntPtr.Zero, null, Title);
+        return window != IntPtr.Zero && PostMessageW(window, CheckForUpdatesMessage, IntPtr.Zero, IntPtr.Zero);
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern uint RegisterWindowMessageW(string name);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, string? className, string? title);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool PostMessageW(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+}
+

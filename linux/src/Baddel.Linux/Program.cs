@@ -62,6 +62,7 @@ internal static class Program
                     + "baddel --clipboard-history   open Clipboard History\n"
                     + "baddel --clipboard status|on|off   clipboard history (off unless you turn it on)\n"
                     + "baddel --update [stable|preview] [--yes]   download a verified update; asks before each step\n"
+                    + "baddel --update-window [stable|preview]   the same, in a window (Check for Updates)\n"
                     + "baddel --fix-text …    correct a shell command line (used by shell/baddel.bash)\n"
                     + "baddel --fix-draft FILE   correct a Claude Code draft (used as its external editor)\n"
                     + "baddel --terminal-key status   how the shortcut reaches a terminal\n"
@@ -93,6 +94,9 @@ internal static class Program
                 return 0;
             case "--check-updates":
                 return CheckUpdates(args.ElementAtOrDefault(1));
+            case "--update-window":
+                // The same, in a window: "Check for Updates" in Baddel's menu entry.
+                return UpdateWindow.Run(Version, args.ElementAtOrDefault(1));
             case "--update":
                 // Download a verified update and, for a per-user installation, install
                 // it. A .deb is left to the package manager. See LinuxUpdater.
@@ -219,7 +223,7 @@ internal static class Program
         Console.WriteLine(result is null
             ? "updateCheck=failed"
             : $"channel={result.Channel} current={result.Current} latest={result.Latest ?? "none"} updateAvailable={result.UpdateAvailable} page={result.ReleasePage ?? "-"}");
-        Console.WriteLine($"automaticInstallationPossible={UpdateManifest.AutomaticInstallationPossible}");
+        Console.WriteLine($"automaticInstallationPossible={UpdateManifest.AutomaticInstallationPossible} testBuild={UpdateTrust.IsTestBuild}");
         return result is null ? 1 : 0;
     }
 

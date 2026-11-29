@@ -87,6 +87,11 @@ TryExec=$TARGET/baddel
 Terminal=false
 Categories=Utility;Accessibility;
 X-Baddel-User-Install=true
+Actions=CheckForUpdates;
+
+[Desktop Action CheckForUpdates]
+Name=Check for Updates
+Exec="$TARGET/baddel" --update-window
 DESKTOP
 mv -f "$ENTRY.new" "$ENTRY"
 cat > "$CLIPBOARD_ENTRY.new" <<DESKTOP

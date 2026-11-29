@@ -9,18 +9,28 @@
 # SHA256SUMS.txt. Needs the .NET 8 SDK.
 #
 # BADDEL_RID=linux-arm64 builds for another architecture, for local checks only;
-# the published download is x64.
+# the published download is x64. For checks only, never for publishing:
+#   BADDEL_CHECK_VERSION=98.0.0       a package that reports that version
+#   BADDEL_TEST_UPDATE_KEY=<base64>   with it, a TEST build that also trusts that
+#                                     disposable update-manifest key
+#   BADDEL_NAME_RID=linux-x64         the name an arm64 check build is given
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-VERSION=$(tr -d '[:space:]' < VERSION)
+VERSION=${BADDEL_CHECK_VERSION:-$(tr -d '[:space:]' < VERSION)}
 RID="${BADDEL_RID:-linux-x64}"
-NAME="Baddel-$VERSION-$RID-prototype"
+NAME="Baddel-$VERSION-${BADDEL_NAME_RID:-$RID}-prototype"
+EXTRA=()
+if [ -n "${BADDEL_CHECK_VERSION:-}" ]; then EXTRA+=("-p:Version=$BADDEL_CHECK_VERSION"); fi
+if [ -n "${BADDEL_TEST_UPDATE_KEY:-}" ]; then
+  [ -n "${BADDEL_CHECK_VERSION:-}" ] || { echo "BADDEL_TEST_UPDATE_KEY is only for check packages (BADDEL_CHECK_VERSION)." >&2; exit 1; }
+  EXTRA+=("-p:BaddelTestUpdateKey=$BADDEL_TEST_UPDATE_KEY")
+fi
 STAGE="dist/$NAME"
 
 rm -rf "$STAGE" "dist/$NAME.tar.gz" "dist/$NAME.tar.gz.sha256" dist/linux-publish
 mkdir -p "$STAGE"
 dotnet publish linux/src/Baddel.Linux/Baddel.Linux.csproj -c Release -r "$RID" --self-contained true \
-  -p:PublishSingleFile=true -p:DebugType=none -o dist/linux-publish --nologo -v q
+  -p:PublishSingleFile=true -p:DebugType=none -o dist/linux-publish --nologo -v q ${EXTRA[@]+"${EXTRA[@]}"}
 cp dist/linux-publish/baddel "$STAGE/baddel"
 chmod 755 "$STAGE/baddel"
 rm -rf dist/linux-publish

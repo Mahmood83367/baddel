@@ -85,6 +85,8 @@ Name: "{userprograms}\Baddel"; Filename: "{app}\Baddel.exe"; Comment: "Fix text 
 Filename: "{app}\Baddel.exe"; Parameters: "--start-at-sign-in on"; Check: StartAtSignInWanted; Flags: runhidden waituntilterminated
 Filename: "{app}\Baddel.exe"; Parameters: "--start-at-sign-in off-if-this-copy"; Check: not StartAtSignInWanted; Flags: runhidden waituntilterminated
 Filename: "{app}\Baddel.exe"; Description: "Open Baddel"; Flags: postinstall nowait skipifsilent
+; Started by Baddel's own update (/RELAUNCH): open the new version when done.
+Filename: "{app}\Baddel.exe"; Parameters: "--after-update"; Check: Relaunch; Flags: nowait
 
 [UninstallRun]
 Filename: "{app}\Baddel.exe"; Parameters: "--start-at-sign-in off-if-this-copy"; Flags: runhidden waituntilterminated; RunOnceId: "BaddelStartAtSignInOff"
@@ -95,6 +97,38 @@ const
 var
   WasOn: Boolean;
   Preselected: Boolean;
+  Succeeded: Boolean;
+
+{ Baddel's in-app update runs the installer with /RELAUNCH. }
+function Relaunch(): Boolean;
+begin
+  Result := Pos('/RELAUNCH', Uppercase(GetCmdTail)) > 0;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssDone then
+    Succeeded := True;
+end;
+
+{ An update that did not complete has put the previous files back; start that version
+  again, so an in-app update never leaves the user without Baddel. }
+procedure DeinitializeSetup();
+var
+  Code: Integer;
+  Exe: String;
+begin
+  if Relaunch() and not Succeeded then
+  begin
+    try
+      Exe := ExpandConstant('{app}\Baddel.exe');
+    except
+      Exe := '';
+    end;
+    if (Exe <> '') and FileExists(Exe) then
+      Exec(Exe, '', '', SW_SHOWNORMAL, ewNoWait, Code);
+  end;
+end;
 
 function InitializeSetup(): Boolean;
 begin
