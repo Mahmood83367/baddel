@@ -35,6 +35,8 @@ internal static class Program
             // part of the text correction, and the correction never reads the clipboard.
             case "--clipboard-history":
                 return Clipboard.HistoryWindow.Run(args);
+            case "--settings":
+                return SettingsWindow.Run();
             case "--clipboard-monitor":
                 return Clipboard.ClipboardMonitor.Run(args);
             case "--clipboard":
@@ -56,9 +58,11 @@ internal static class Program
                     + "baddel --autostart status|enable|disable   start Baddel at login (off unless you enable it)\n"
                     + "baddel --focus-report [seconds]   what the accessibility bus shows as focused (no text)\n"
                     + "baddel --check-updates [stable|preview]   look for a newer release (installs nothing)\n"
+                    + "baddel --settings      open Baddel Settings (start at sign-in, clipboard history)\n"
                     + "baddel --clipboard-history   open Clipboard History\n"
                     + "baddel --clipboard status|on|off   clipboard history (off unless you turn it on)\n"
                     + "baddel --update [stable|preview] [--yes]   download a verified update; asks before each step\n"
+                    + "baddel --update-window [stable|preview]   the same, in a window (Check for Updates)\n"
                     + "baddel --fix-text …    correct a shell command line (used by shell/baddel.bash)\n"
                     + "baddel --fix-draft FILE   correct a Claude Code draft (used as its external editor)\n"
                     + "baddel --terminal-key status   how the shortcut reaches a terminal\n"
@@ -90,6 +94,9 @@ internal static class Program
                 return 0;
             case "--check-updates":
                 return CheckUpdates(args.ElementAtOrDefault(1));
+            case "--update-window":
+                // The same, in a window: "Check for Updates" in Baddel's menu entry.
+                return UpdateWindow.Run(Version, args.ElementAtOrDefault(1));
             case "--update":
                 // Download a verified update and, for a per-user installation, install
                 // it. A .deb is left to the package manager. See LinuxUpdater.
@@ -151,7 +158,7 @@ internal static class Program
     /// </summary>
     private static int ClipboardCommand(string? action)
     {
-        var store = new Clipboard.ClipboardStore(Clipboard.ClipboardStore.DefaultRoot);
+        var store = new ClipboardStore(ClipboardStore.DefaultRoot);
         switch (action)
         {
             case "on" or "off":
@@ -216,7 +223,7 @@ internal static class Program
         Console.WriteLine(result is null
             ? "updateCheck=failed"
             : $"channel={result.Channel} current={result.Current} latest={result.Latest ?? "none"} updateAvailable={result.UpdateAvailable} page={result.ReleasePage ?? "-"}");
-        Console.WriteLine($"automaticInstallationPossible={UpdateManifest.AutomaticInstallationPossible}");
+        Console.WriteLine($"automaticInstallationPossible={UpdateManifest.AutomaticInstallationPossible} testBuild={UpdateTrust.IsTestBuild}");
         return result is null ? 1 : 0;
     }
 

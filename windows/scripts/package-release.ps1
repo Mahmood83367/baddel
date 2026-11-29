@@ -16,13 +16,19 @@
   For checks only: build a package that reports this version instead of the
   one in the VERSION file. Never publish such a package.
 
+.PARAMETER TestUpdateKey
+  For checks only, and only together with -CheckVersion: a disposable public key
+  (base64 DER) that this TEST build also trusts for update manifests, so the
+  in-app update can be exercised against a local test server. Never publish
+  such a package.
+
 .NOTES
   Signing is opt-in and uses only a certificate you already have. Set
   BADDEL_SIGN_THUMBPRINT to the thumbprint of a code-signing certificate in
   your certificate store (signtool.exe must be on PATH). Without it the
   executable is not signed, and README.txt in the ZIP says so.
 #>
-param([string]$Dotnet = "dotnet", [string]$CheckVersion = "")
+param([string]$Dotnet = "dotnet", [string]$CheckVersion = "", [string]$TestUpdateKey = "")
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $version = (Get-Content (Join-Path $root "VERSION") -Raw).Trim()
@@ -32,6 +38,10 @@ $version = (Get-Content (Join-Path $root "VERSION") -Raw).Trim()
 # parameter must not be called "Version".)
 $versionArguments = @()
 if ($CheckVersion) { $version = $CheckVersion; $versionArguments = @("-p:Version=$CheckVersion") }
+if ($TestUpdateKey) {
+  if (-not $CheckVersion) { throw "-TestUpdateKey is only for check packages built with -CheckVersion." }
+  $versionArguments += "-p:BaddelTestUpdateKey=$TestUpdateKey"
+}
 $name = "Baddel-$version-windows-x64"
 $dist = Join-Path $root "dist"
 $stage = Join-Path $dist $name
@@ -71,18 +81,26 @@ Requirements: Windows 10 or 11, 64-bit (x64). Nothing else to install.
 This build is $signing.
 
 Install
-  This is a portable app: there is no installer and nothing is written
-  outside this folder except your settings (%APPDATA%\Baddel\settings.json).
-  1. Extract the whole folder somewhere you can keep it, for example
-     %LOCALAPPDATA%\Programs\Baddel.
-  2. Run Baddel.exe. It appears as an icon in the notification area.
-  3. If Windows SmartScreen shows a warning, that is Windows protecting you
-     from software it cannot identify because this build is not code-signed.
-     Only if you trust this download: choose "More info", then "Run anyway".
-     Baddel never changes this protection for you.
-  To start it with Windows, put a shortcut to Baddel.exe in the folder that
-  opens when you run:  shell:startup
-  To remove it, exit Baddel from its icon and delete this folder.
+  Baddel comes in two forms with the same program:
+  - Baddel-$version-windows-x64-setup.exe installs it for your user only,
+    without administrator rights, in %LOCALAPPDATA%\Programs\Baddel, with a
+    Start menu entry. Remove it in Settings > Apps > Installed apps.
+  - Baddel-$version-windows-x64.zip is portable: extract the whole folder
+    somewhere you can keep it and run Baddel.exe. To remove it, exit Baddel
+    and delete the folder.
+  Both keep your settings in %APPDATA%\Baddel\settings.json, which installing,
+  upgrading and uninstalling never remove. Moving from the ZIP to the
+  installer: exit the portable Baddel, run the installer, then delete the
+  portable folder; your settings are used as they are.
+  Baddel appears as an icon in the notification area by the clock.
+  If Windows SmartScreen shows a warning, that is Windows protecting you from
+  software it cannot identify because this build is not code-signed. Only if
+  you trust this download: choose "More info", then "Run anyway". Baddel never
+  changes this protection for you.
+  Start at sign-in: the installer offers it, and Settings has "Start Baddel
+  when you sign in to Windows". Both use Windows' own list of startup apps
+  (Settings > Apps > Startup), where you can also turn it off. If you once put
+  a shortcut to Baddel in shell:startup yourself, delete it when you use this.
 
 Use
   Shortcut (default Ctrl+Alt+Space):

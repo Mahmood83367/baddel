@@ -5,6 +5,66 @@ means the check produced the expected text or the expected refusal; nothing
 here is inferred. The first part covers what 0.2.0 added; the sections after
 it are the 0.1.0 record, which still applies.
 
+## Windows and Linux parity: sign-in and upgrades, combined (not yet released)
+
+The installer, start at sign-in, clipboard history, Linux Settings and in-app
+updates together, on one branch. Update checks use TEST builds that trust a
+disposable key made for the run and thrown away with it; no production key
+exists. "Signed" below means the update manifest, signed with that disposable
+key; no Windows file is Authenticode-signed.
+
+**How start at sign-in was checked.** Every sign-in check was automated. None
+used a person's interactive sign-in on either system.
+
+| Sign-in check | How | Where |
+|---|---|---|
+| Windows: the installer's option and Settings write exactly one `Run` value naming the installed `Baddel.exe`; off removes it; Windows' Startup apps mark is reported and cleared | Automated (`installer-check.ps1`) | GitHub-hosted Windows desktop in CI; win-runner-01 (Windows 11 Pro 26200) over SSH, no interactive session |
+| Windows: a silent upgrade keeps it off when off and on (once) when on; an in-app update through Setup keeps it on | Automated (`installer-check.ps1`, `update-e2e-check.ps1`) | CI |
+| Windows: the `Run` command, started the way Windows starts it at sign-in, starts the installed Baddel, one process | Automated: the command line run by `cmd /c start`, not a real sign-in | CI |
+| Windows: signing out and in on a person's desktop | **Not done** (needs that account's interactive sign-in) | |
+| Linux: Baddel Settings and `install.sh` write `~/.config/autostart/app.baddel.Baddel.desktop`; unticking removes it | Automated (`settings-check.sh`, `install-check.sh`) | CI, X11 (Xvfb) and headless sway |
+| Linux: a new X11 session (new D-Bus, display, runtime folder) runs the autostart entries as a sign-in does (`dex --autostart`), and Baddel starts | Automated, a stand-in for the display manager | CI |
+| Linux: the entry survives a `.deb` upgrade and a per-user in-app update, pointing at the same launcher | Automated (`install-check.sh`, `update-e2e-check.sh`) | CI; the per-user update also in a local Ubuntu 24.04 container (arm64 check build) |
+| Linux: a display-manager login on a real desktop | **Not done** | |
+
+**Upgrades that keep the user's state.**
+
+| Check | Result |
+|---|---|
+| Windows, installed 97.0.0 with start at sign-in on, clipboard history on with its own shortcut (`Ctrl+Shift+H`) and a recorded synthetic copy, updated in the app to 98.0.0 through the verified Setup.exe: Baddel reopened as 98.0.0, start at sign-in on once, the history setting and shortcut kept, the earlier entry still there, new copies recorded | Passed (CI) |
+| Windows, the same installed copy reports `updateWith=setup inPlace=no` and a portable copy `updateWith=zip inPlace=yes`; an installed copy refuses any package that is not its installer | Passed (CI; the installer check also on win-runner-01, 34 of 34) |
+| Linux, per-user 97.0.0 with start at sign-in on and clipboard history on with its own shortcut, updated through the Baddel Updates window: 98.0.0 running, the launcher `~/.local/bin/baddel` and the Baddel Settings entry present, `clipboard.json` byte-identical, start at sign-in on | Passed (CI, and locally) |
+| Linux `.deb`: the verified 98.0.0 package handed to PackageKit (`pkcon install-local`, a stand-in that records the call), and without PackageKit only the `sudo apt install` command shown | Passed (CI) |
+
+CI: GitHub Actions on the integration branch (Windows Server desktop runner,
+Ubuntu 24.04 with Xvfb and headless compositors). The relaunched Windows app
+can still be starting when the first copy is made, so the check copies again
+until one is recorded.
+
+Not verified: a real PackageKit/polkit approval dialog, a real sign-in on
+either system, and these flows on a person's own desktop.
+
+## Linux: Baddel Settings, start at sign-in, history shortcut (not yet released)
+
+`linux/scripts/settings-check.sh`, in three throwaway sessions that share one
+temporary home folder, operated through the accessibility bus and `xdotool`;
+the same in CI and in an Ubuntu 24.04 container while it was written:
+
+| Check | Result |
+|---|---|
+| X11 (Openbox): Baddel Settings opens; start at sign-in is off on a new account; ticking it writes `~/.config/autostart/app.baddel.Baddel.desktop`, unticking removes it | Passed |
+| History off until ticked; ticking turns it on (`clipboard.json`); `settings.json` is never written | Passed |
+| The history shortcut box shows `Alt+Shift+v`; a key without Ctrl, Alt or Super is refused; the correction shortcut is refused; another one is stored | Passed |
+| "Baddel is not running" is shown; **Start Baddel now** starts it; the window notices; history records; `--quit` stops it | Passed |
+| **A new X11 session** (new D-Bus, display and runtime folder) runs the autostart entries as a sign-in does (`dex --autostart`): Baddel starts, holds the correction and the history shortcut separately, and records | Passed |
+| `Alt+Shift+V` opens Clipboard History, is not taken for a correction, and a second press opens no second window | Passed |
+| Wayland (headless sway): the same window works; it says to bind `baddel --clipboard-history` and `baddel --trigger` in the desktop's settings instead of grabbing | Passed |
+
+The install check also covers the Baddel Settings menu entry (valid, removed on
+uninstall, refused if someone else's file is there) and `install.sh --autostart`
+/ `--no-autostart`. Not tested: a display manager login on a real desktop
+(GNOME, KDE Plasma, Xfce), which run the same autostart folder.
+
 ## Added in 0.3.0: Linux clipboard history
 
 Everything below used synthetic text, generated images and temporary files
@@ -74,6 +134,35 @@ Not tested: any real desktop session (GNOME on Xorg, KDE Plasma, Xfce,
 Hyprland and others), real applications as the source of a copy (browsers,
 file managers, office suites, password managers), copying back on GNOME's or
 Weston's Wayland session, and other distributions.
+## Windows installer and start at sign-in (not yet released)
+
+`windows/scripts/installer-check.ps1`, with the installer and ZIP of one CI
+build and a newer check-only installer (98.0.0, never published), run on two
+real Windows accounts:
+
+- the GitHub-hosted `windows-latest` runner's desktop session (CI, every push);
+- **win-runner-01, Windows 11 Pro build 26200**, user account
+  `health360-runner`, from its command line (no interactive desktop session
+  was open). Artifacts of CI run 46268079301 for commit 2e5b49a, SHA-256
+  checked on the machine. The machine was left exactly as found.
+
+| Check | windows-latest | Windows 11 Pro |
+|---|---|---|
+| A portable 0.3.0-style copy set to start at sign-in, reporting itself as portable | Passed | Passed |
+| A silent install over it finishes without administrator rights, into `%LOCALAPPDATA%\Programs\Baddel`, with its uninstaller, a Start menu entry and an Installed apps entry for this user only (nothing in HKLM) | Passed | Passed |
+| The existing start-at-sign-in entry now starts the installed copy, once; the portable copy's settings are unchanged | Passed | Passed |
+| The installed copy reports itself as installed and does not replace its own files in place | Passed | Passed |
+| A second copy started while one runs ends by itself: one Baddel process | Passed | Passed |
+| The switch: off removes the entry; on twice leaves exactly one; Windows' "turned off" mark is reported and cleared only by turning it on in Baddel | Passed | Passed |
+| An upgrade by the newer installer: the new program, start at sign-in still on once, settings unchanged | Passed | Passed |
+| Reinstalling with the option unticked turns start at sign-in off; ticked turns it on | Passed | Passed |
+| Uninstall: Installed apps entry, program, Start menu entry and the startup entry that started it are gone; a file of the user's in the folder and the settings stay | Passed | Passed |
+| An installed copy with the option unticked, and its uninstaller, leave a portable copy's startup entry alone | Passed | Passed |
+
+Not verified: a real sign-in (signing out and in) starting Baddel, and the
+setup wizard's pages clicked through by a person. The start-at-sign-in entry
+is the standard per-user `Run` value that Windows itself runs at sign-in.
+
 ## Added in 0.3.0: in-app updates
 
 ### In-app updates

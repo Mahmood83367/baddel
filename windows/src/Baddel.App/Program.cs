@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Threading;
 using System.Windows.Forms;
 using Baddel.Core;
@@ -50,6 +51,38 @@ internal static class Program
             return code;
         }
 
+        // `Baddel.exe --start-at-sign-in on|off|status` is the same switch as the one in
+        // Settings; the installer uses it for its option and when it removes Baddel.
+        var signInIndex = Array.IndexOf(args, "--start-at-sign-in");
+        if (signInIndex >= 0)
+        {
+            var executable = Environment.ProcessPath!;
+            switch (signInIndex + 1 < args.Length ? args[signInIndex + 1] : "status")
+            {
+                case "on":
+                    StartAtSignIn.Enable(executable);
+                    break;
+                case "off":
+                    StartAtSignIn.Disable();
+                    break;
+                case "off-if-this-copy":
+                    StartAtSignIn.DisableIfThisCopy(executable);
+                    break;
+                case "status":
+                    break;
+                default:
+                    return 2;
+            }
+            var state = StartAtSignIn.Read(executable);
+            var line = $"startAtSignIn={StartAtSignIn.Describe(state)} copy={(WindowsInstall.IsInstalledCopy(Path.GetDirectoryName(executable)!) ? "installed" : "portable")}";
+            var shortcuts = StartAtSignIn.StartupFolderShortcuts();
+            if (shortcuts.Length > 0) line += $" startupFolderShortcuts={shortcuts.Length}";
+            Console.Out.WriteLine(line);
+            var outIndex = Array.IndexOf(args, "--out");
+            if (outIndex >= 0 && outIndex + 1 < args.Length) System.IO.File.WriteAllText(args[outIndex + 1], line + Environment.NewLine);
+            return 0;
+        }
+
         // `Baddel.exe --self-check` verifies what needs no user interaction and exits:
         // the layout data loads and Windows accepts the configured shortcut.
         if (Array.IndexOf(args, "--self-check") >= 0)
@@ -70,12 +103,13 @@ internal static class Program
             var line = result is null
                 ? "updateCheck=failed"
                 : $"channel={result.Channel} current={result.Current} latest={result.Latest ?? "none"} updateAvailable={result.UpdateAvailable} page={result.ReleasePage ?? "-"}";
-            line += $" automaticInstallationPossible={UpdateManifest.AutomaticInstallationPossible}";
+            line += $" automaticInstallationPossible={UpdateManifest.AutomaticInstallationPossible} testBuild={UpdateTrust.IsTestBuild}";
             using var transport = new HttpUpdateTransport(Version);
-            var offer = WindowsUpdater.Flow(transport).OfferAsync(channel, UpdatePackageKind.WindowsPortable).GetAwaiter().GetResult();
+            var offer = WindowsUpdater.Flow(transport).OfferAsync(channel, WindowsUpdater.Kind).GetAwaiter().GetResult();
             line += offer is null
                 ? " offer=failed"
-                : $" offer={offer.Kind} reason={offer.Reason ?? "-"} inPlace={(WindowsUpdater.WhyNotInPlace() is null ? "possible" : "no")}";
+                : $" offer={offer.Kind} reason={offer.Reason ?? "-"} install={(WindowsUpdater.WhyCannotInstall() is null ? "possible" : "no")}"
+                    + $" updateWith={(WindowsUpdater.Kind == UpdatePackageKind.WindowsSetup ? "setup" : "zip")} inPlace={(WindowsUpdater.ReplacesOwnFiles ? "yes" : "no")}";
             var outIndex = Array.IndexOf(args, "--out");
             if (outIndex >= 0 && outIndex + 1 < args.Length) System.IO.File.WriteAllText(args[outIndex + 1], line + Environment.NewLine);
             return result is null ? 1 : 0;
@@ -88,6 +122,10 @@ internal static class Program
         {
             return probeIndex + 1 < args.Length && args[probeIndex + 1] == Version && EmbeddedLayouts.Load().Layouts.Count >= 4 ? 0 : 3;
         }
+
+        // `Baddel.exe --check-for-updates-now` asks the running Baddel to check for updates,
+        // exactly as its menu item does (used by the update checks; a person uses the menu).
+        if (Array.IndexOf(args, "--check-for-updates-now") >= 0) return CommandWindow.Send() ? 0 : 1;
 
         using var mutex = new Mutex(true, @"Local\Baddel.SingleInstance", out var first);
         if (!first && Array.IndexOf(args, "--after-update") >= 0)

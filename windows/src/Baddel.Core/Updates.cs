@@ -184,7 +184,7 @@ public sealed class UpdateManifest
     /// </summary>
     public static readonly IReadOnlyList<byte[]> TrustedKeys = Array.Empty<byte[]>();
 
-    public static bool AutomaticInstallationPossible => TrustedKeys.Count > 0;
+    public static bool AutomaticInstallationPossible => UpdateTrust.Keys.Count > 0;
 
     /// <summary>
     /// Verifies the signature over the exact manifest bytes, then parses and checks
@@ -291,7 +291,7 @@ public static class UpdateChecker
         {
             using var handler = new HttpClientHandler { UseCookies = false, AllowAutoRedirect = false };
             using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(15), MaxResponseContentBufferSize = 4 * 1024 * 1024 };
-            using var request = new HttpRequestMessage(HttpMethod.Get, UpdateCheck.ReleasesApi);
+            using var request = new HttpRequestMessage(HttpMethod.Get, UpdateTrust.Rewrite(UpdateCheck.ReleasesApi));
             request.Headers.TryAddWithoutValidation("Accept", "application/vnd.github+json");
             request.Headers.TryAddWithoutValidation("User-Agent", "Baddel/" + current);
             using var response = await client.SendAsync(request).ConfigureAwait(false);
@@ -304,3 +304,64 @@ public static class UpdateChecker
         }
     }
 }
+
+/// <summary>
+/// Which keys this build trusts for update manifests, and where it fetches releases.
+///
+/// A release build trusts exactly <see cref="UpdateManifest.TrustedKeys"/> (empty until the
+/// owner enrols a production key) and talks only to GitHub. A TEST build is compiled with
+/// <c>-p:BaddelTestUpdateKey=&lt;base64 public key&gt;</c>: it also trusts that disposable key,
+/// says so, and may fetch releases from a local test server named by
+/// <c>BADDEL_UPDATE_TEST_ORIGIN</c> (http://127.0.0.1:port only). Release packaging never
+/// sets the property, and CI fails if a packaged release build can install an update.
+/// </summary>
+public static class UpdateTrust
+{
+    public const string TestKeyMetadata = "BaddelTestUpdateKey";
+    private const string DownloadPrefix = "https://github.com/Mahmood83367/baddel/releases/download/";
+
+    private static readonly byte[]? testKey = ReadTestKey();
+
+    public static IReadOnlyList<byte[]> Keys { get; } =
+        testKey is null ? UpdateManifest.TrustedKeys : UpdateManifest.TrustedKeys.Append(testKey).ToArray();
+
+    /// <summary>Whether this is a TEST build that trusts a disposable key.</summary>
+    public static bool IsTestBuild => testKey is not null;
+
+    private static byte[]? ReadTestKey()
+    {
+        var value = System.Reflection.Assembly.GetEntryAssembly()?
+            .GetCustomAttributes(typeof(System.Reflection.AssemblyMetadataAttribute), inherit: false)
+            .OfType<System.Reflection.AssemblyMetadataAttribute>()
+            .FirstOrDefault(attribute => attribute.Key == TestKeyMetadata)?.Value;
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        try
+        {
+            return Convert.FromBase64String(value);
+        }
+        catch (FormatException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The local test server of a TEST build, or null.</summary>
+    public static string? TestOrigin
+    {
+        get
+        {
+            if (!IsTestBuild) return null;
+            var origin = Environment.GetEnvironmentVariable("BADDEL_UPDATE_TEST_ORIGIN");
+            return origin is not null && System.Text.RegularExpressions.Regex.IsMatch(origin, @"^http://(127\.0\.0\.1|localhost):\d{1,5}$") ? origin : null;
+        }
+    }
+
+    /// <summary>The address actually fetched: unchanged, except in a TEST build with a test server.</summary>
+    public static string Rewrite(string url)
+    {
+        if (TestOrigin is not { } origin) return url;
+        if (url == UpdateCheck.ReleasesApi) return origin + "/releases";
+        return url.StartsWith(DownloadPrefix, StringComparison.Ordinal) ? origin + "/download/" + url[DownloadPrefix.Length..] : url;
+    }
+}
+

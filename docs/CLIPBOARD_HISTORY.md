@@ -1,8 +1,9 @@
 # Clipboard history
 
 An opt-in, local history of what you copy: text, images and files. It is part
-of the macOS app from version 0.2.0, and of the Linux prototype from version
-0.3.0 (see [Linux](#linux)). It is **off until you turn it on**.
+of the macOS app from version 0.2.0, of the Linux prototype from version 0.3.0
+(see [Linux](#linux)), and of the Windows app from the release after 0.3.0 (see
+[Windows](#windows)). It is **off until you turn it on**.
 
 ## macOS
 
@@ -102,7 +103,17 @@ why, or that Baddel is not running.
 
 From a terminal: `baddel --clipboard on`, `off` or `status` (the status names
 the session's mechanism and the number of entries; it never prints what you
-copied). There is no keyboard shortcut of its own; you can bind
+copied). **Baddel Settings** (`baddel --settings`, in the applications menu)
+has the same switch.
+
+**Shortcut.** On X11, `Alt+Shift+V` opens Clipboard History while Baddel is
+running (the Linux form of the Mac's `⌥⇧V`). Change it, or empty it to have
+none, in **Baddel Settings**; it is stored in `~/.config/baddel/clipboard.json`.
+It is grabbed separately from the correction shortcut, may not be the same
+combination, and only opens the window: it never corrects anything, and the
+correction never opens the history. If another program already holds the
+combination, Baddel says so (`historyShortcut=taken-by-another-program`) and
+does not take it. On Wayland a program cannot hold a shortcut of its own: bind
 `baddel --clipboard-history` to a key in your desktop's keyboard settings.
 
 ### Where it works
@@ -198,7 +209,64 @@ suites, password managers), and other distributions.
 
 ### Not in this version on Linux
 
-- Everything listed for macOS above.
+- Everything listed for macOS above, except the shortcut, which can be changed
+  (on X11) in Baddel Settings.
 - Recording on GNOME's Wayland session (not offered by GNOME).
-- A keyboard shortcut of its own.
-- Clipboard history on Windows.
+- A shortcut held by Baddel itself on Wayland (bind the command instead).
+
+## Windows
+
+The same history in the Windows app, from the release after 0.3.0, with the
+same limits, the same store code (shared with Linux) and the same meaning of
+**Keep File Copy**. **Off until you turn it on.**
+
+### Using it
+
+1. Open **Clipboard History…** from Baddel's icon by the clock, or press
+   `Alt+Shift+V` (change it, or remove it with Backspace, in Settings →
+   **Clipboard History**; it may not be the correction shortcut).
+2. Tick **Keep clipboard history on this computer**. From then on, while Baddel
+   runs, new copies are recorded; nothing copied earlier or while Baddel was not
+   running is.
+3. Search, select an entry and click **Copy** (or double-click it), then paste
+   with `Ctrl+V`. **Keep File Copy…**, **Delete…** and **Clear Recent…** work
+   as on macOS. `Esc` or closing hides the window.
+
+### What is recorded, and what is never recorded
+
+Windows tells Baddel about each change of the clipboard
+(`AddClipboardFormatListener`); Baddel listens only while history is on. Kept:
+files (paths, as Explorer copies them), an image the program offers as PNG,
+Unicode text, or else a bitmap (stored as PNG). Text comes before a plain
+bitmap because office programs add a picture of copied text. Copy puts files
+back so Explorer pastes them as a copy, never a move.
+
+Never recorded: a copy offering `ExcludeClipboardContentFromMonitorProcessing`,
+`CanIncludeInClipboardHistory` with the value 0, or `Clipboard Viewer Ignore`,
+the markers Windows documents for password managers and similar programs, and
+which Baddel's own paste fallback sets. Programs that set none are recorded
+like any other copy. This history is Baddel's own; Windows' clipboard history
+(`Win+V`) is separate and unchanged.
+
+### Where it is stored
+
+`%LOCALAPPDATA%\Baddel\Clipboard`, in a folder whose access list does not
+inherit from its parent and grants only your account (other accounts, services
+and administrators who have not taken ownership get nothing); its files take
+that list. A folder that is not like that is not used. The on/off choice and
+the shortcut are in `%APPDATA%\Baddel\settings.json`. Uninstalling Baddel,
+like removing a portable folder, leaves both; delete them yourself if you want.
+
+### Tested on Windows
+
+In CI on a GitHub-hosted Windows desktop, with the packaged app and only
+synthetic data (`baddel-wincheck --clipboard`): off by default; the opt-in box;
+the copy made before turning it on not recorded; English, Arabic and emoji
+text; a PNG image byte for byte; files with an Arabic name; each of the three
+markers; `CanIncludeInClipboardHistory = 1` recorded; the same copy moving to
+the top; the 256 KB limit; the protected access list; `Alt+Shift+V`; search and
+an exact Copy of text, image and files; a missing file; Keep File Copy surviving
+the original; Delete; Clear Recent; a restart; 100 entries; turning it off.
+Not tested: real applications as the source (Office, browsers, password
+managers), and a person's own desktop.
+

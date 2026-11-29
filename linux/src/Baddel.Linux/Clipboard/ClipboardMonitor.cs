@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using Baddel.Core;
 
 namespace Baddel.Linux.Clipboard;
 

@@ -15,6 +15,8 @@ public enum UpdatePackageKind
     LinuxDeb,
     /// <summary><c>Baddel-&lt;version&gt;-linux-x64-prototype.tar.gz</c></summary>
     LinuxArchive,
+    /// <summary><c>Baddel-&lt;version&gt;-windows-x64-setup.exe</c>, for a copy the installer installed.</summary>
+    WindowsSetup,
 }
 
 public static class UpdatePackageKindExtensions
@@ -24,6 +26,7 @@ public static class UpdatePackageKindExtensions
         UpdatePackageKind.MacosInstaller => $"Baddel-{version}-macos-universal.pkg",
         UpdatePackageKind.WindowsPortable => $"Baddel-{version}-windows-x64.zip",
         UpdatePackageKind.LinuxDeb => $"baddel_{version}_amd64.deb",
+        UpdatePackageKind.WindowsSetup => $"Baddel-{version}-windows-x64-setup.exe",
         _ => $"Baddel-{version}-linux-x64-prototype.tar.gz",
     };
 
@@ -36,6 +39,7 @@ public static class UpdatePackageKindExtensions
         UpdatePackageKind.MacosInstaller => "macos",
         UpdatePackageKind.WindowsPortable => "windows",
         UpdatePackageKind.LinuxDeb => "linux-deb",
+        UpdatePackageKind.WindowsSetup => "windows-setup",
         _ => "linux",
     };
 }

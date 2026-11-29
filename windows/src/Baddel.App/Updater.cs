@@ -28,16 +28,32 @@ internal static class WindowsUpdater
 
     public static string OsVersion => Environment.OSVersion.Version.ToString(3);
 
-    public static UpdateFlow Flow(IUpdateTransport transport) =>
-        new(transport, UpdateManifest.TrustedKeys, Program.Version, Directory);
+    /// <summary>
+    /// What this copy is updated with: an installed copy (the installer's uninstaller is in
+    /// its folder) with the installer of the new version; a portable copy with the ZIP,
+    /// whose files replace its own.
+    /// </summary>
+    public static UpdatePackageKind Kind =>
+        InstallFolder is { } folder && WindowsInstall.IsInstalledCopy(folder) ? UpdatePackageKind.WindowsSetup : UpdatePackageKind.WindowsPortable;
 
-    /// <summary>Why this copy cannot be replaced where it is, or <c>null</c> if it can.</summary>
-    public static string? WhyNotInPlace()
+    public static UpdateFlow Flow(IUpdateTransport transport) =>
+        new(transport, UpdateTrust.Keys, Program.Version, Directory);
+
+    /// <summary>
+    /// Whether an update replaces this copy's own files itself (a portable copy, from the
+    /// ZIP). An installed copy never does: its files are replaced by the new installer.
+    /// </summary>
+    public static bool ReplacesOwnFiles => Kind == UpdatePackageKind.WindowsPortable;
+
+    /// <summary>Why this copy cannot install an update, or <c>null</c> if it can.</summary>
+    public static string? WhyCannotInstall()
     {
         if (InstallFolder is not { } folder || !File.Exists(Path.Combine(folder, "Baddel.exe")))
         {
             return "This copy of Baddel is not running from its own folder, so it cannot replace itself.";
         }
+        // An installed copy is updated by the new installer, which replaces its files itself.
+        if (WindowsInstall.IsInstalledCopy(folder)) return null;
         if (DirectorySwap.ReadChecksums(folder) is null)
         {
             return "The file SHA256SUMS.txt that came with Baddel is not next to it, so Baddel cannot tell its own files "
@@ -61,8 +77,52 @@ internal static class WindowsUpdater
     /// version. Returns <c>null</c> when the new version is starting (the caller
     /// then exits), or what went wrong, with the previous version back in place.
     /// </summary>
-    public static string? Install(string packageFile, InstallablePackage package, UpdateChannel channel) =>
-        WhyNotInPlace() ?? PortableInstaller.Install(InstallFolder!, Directory, packageFile, package, channel, Program.Version, start: true);
+    public static string? Install(string packageFile, InstallablePackage package, UpdateChannel channel)
+    {
+        if (WhyCannotInstall() is { } obstacle) return obstacle;
+        // An installed copy is only ever updated by its installer, and a portable copy only
+        // by the ZIP: an installed copy never overwrites its own program files.
+        if (package.Kind != Kind)
+        {
+            return "This update is not the kind of package this copy of Baddel is updated with, so nothing was installed.";
+        }
+        if (package.Kind != UpdatePackageKind.WindowsSetup)
+        {
+            return PortableInstaller.Install(InstallFolder!, Directory, packageFile, package, channel, Program.Version, start: true);
+        }
+        // The installer checked against the release once more right before it runs.
+        if (!UpdateFile.Matches(packageFile, package))
+        {
+            UpdateState.Clear(Directory);
+            try
+            {
+                File.Delete(packageFile);
+            }
+            catch (IOException)
+            {
+            }
+            return "The downloaded installer is not the file this release describes, so it was deleted. Nothing was installed.";
+        }
+        UpdateState.For(package, UpdateStage.Installing, Program.Version, channel).Save(Directory);
+        try
+        {
+            // Per-user and silent apart from its progress window: it asks nothing more, needs
+            // no administrator right, closes this Baddel, and starts the new one when it is
+            // done; if it fails it puts the old files back and starts this version again.
+            var info = new ProcessStartInfo(packageFile) { UseShellExecute = false };
+            foreach (var argument in new[] { "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER", "/CLOSEAPPLICATIONS", "/RELAUNCH" })
+            {
+                info.ArgumentList.Add(argument);
+            }
+            Process.Start(info)?.Dispose();
+            return null;
+        }
+        catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            UpdateState.For(package, UpdateStage.Verified, Program.Version, channel).Save(Directory);
+            return "The installer could not be started. Nothing was changed.";
+        }
+    }
 }
 
 /// <summary>Shows a download's progress, with a Cancel button.</summary>

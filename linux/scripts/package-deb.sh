@@ -7,7 +7,7 @@
 # For Debian, Ubuntu and their derivatives. It installs:
 #   /opt/baddel/                 the program, the Bash integration, the license
 #   /usr/bin/baddel              a link to the program
-#   /usr/share/applications/     two menu entries: Baddel, and Baddel Clipboard History
+#   /usr/share/applications/     menu entries: Baddel, Baddel Settings, Baddel Clipboard History
 #   /usr/share/icons/hicolor/    the icon
 #   /usr/share/doc/baddel/       copyright and README
 # It has no installation scripts: nothing runs as root at install or removal,
@@ -16,7 +16,8 @@
 # BADDEL_DEB_VERSION overrides the version, for upgrade checks only.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-VERSION=$(tr -d '[:space:]' < VERSION)
+# BADDEL_CHECK_VERSION wraps a check archive of that version (see package-release.sh); never published.
+VERSION=${BADDEL_CHECK_VERSION:-$(tr -d '[:space:]' < VERSION)}
 DEB_VERSION="${BADDEL_DEB_VERSION:-$VERSION}"
 TARBALL="dist/Baddel-$VERSION-linux-x64-prototype.tar.gz"
 [ -f "$TARBALL" ] || { echo "Run linux/scripts/package-release.sh first: $TARBALL is missing." >&2; exit 1; }
@@ -47,6 +48,26 @@ Icon=baddel
 Terminal=false
 Categories=Utility;Accessibility;
 Keywords=keyboard;layout;Arabic;English;
+Actions=CheckForUpdates;
+
+[Desktop Action CheckForUpdates]
+Name=Check for Updates
+Exec=baddel --update-window
+DESKTOP
+
+cat > "$PKG/usr/share/applications/app.baddel.Settings.desktop" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=Baddel Settings
+GenericName=Settings
+Comment=Start Baddel at sign-in, clipboard history and its shortcut
+Exec=baddel --settings
+TryExec=baddel
+Icon=baddel
+Terminal=false
+Categories=Settings;Utility;
+Keywords=keyboard;layout;startup;autostart;clipboard;
+StartupWMClass=app.baddel.Settings
 DESKTOP
 
 cat > "$PKG/usr/share/applications/app.baddel.ClipboardHistory.desktop" <<DESKTOP

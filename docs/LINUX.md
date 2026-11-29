@@ -2,8 +2,8 @@
 
 **Status: prototype.** The X11 path described here is implemented in
 [`linux/`](../linux/README.md) and passes a smoke test in CI (Ubuntu 24.04, X11
-under Xvfb, GTK 3 text entry). It has not been run on a real desktop, and
-nothing has been run under Wayland. The sections below are the design; each
+under Xvfb, GTK 3 text entry). It has not been run on a real desktop. Under
+Wayland, only headless compositors in CI (sway, Mutter, Weston) have been used. The sections below are the design; each
 says what exists today.
 
 | Piece | Today |
@@ -19,6 +19,10 @@ says what exists today.
 | Layout switching on GNOME / KDE / IBus / Fcitx5 | Not implemented |
 | Positioned Undo on Wayland | Not implemented |
 | Clipboard history (opt-in): X11, and Wayland through data-control | Done; tested in CI under X11, headless sway, and headless Mutter and Weston (which offer no data-control). See [CLIPBOARD_HISTORY.md](CLIPBOARD_HISTORY.md#linux) |
+| Settings window (start at sign-in, clipboard history and its shortcut) | Done; tested in CI under X11 and headless sway, and a new X11 session started Baddel from its autostart entry |
+| Clipboard History shortcut (default `Alt+Shift+V`, changeable in Baddel Settings) | Done on X11: grabbed separately from the correction shortcut, refused when it is the same combination or another program holds it; tested in CI under X11. On Wayland a program cannot hold a shortcut: bind `baddel --clipboard-history` in the desktop's keyboard settings |
+| Installation: `.deb` (system, by the package manager) and `install.sh` (per user, no root), with a menu entry for Baddel Settings | Done; install, upgrade and removal tested in CI on Ubuntu 24.04. The `.deb` has no maintainer scripts and never turns start at sign-in on; `install.sh` asks, or takes `--autostart` / `--no-autostart` |
+| In-app updates (Check for Updates window, `baddel --update`) | Built, **not active** until a production update key exists. With TEST builds and a disposable key, tested in CI: a per-user installation is replaced and restarted, with start at sign-in, settings and the launcher kept; a `.deb` is verified and handed to PackageKit (`pkcon install-local`, its own polkit approval), or, without PackageKit, the `sudo apt install` command is shown and nothing is installed. A real PackageKit approval dialog has not been tried. See [UPDATES.md](UPDATES.md) |
 | Real-desktop testing | Not done |
 
 ## Requirements

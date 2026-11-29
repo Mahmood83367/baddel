@@ -25,6 +25,11 @@ internal sealed class SettingsForm : Form
     private readonly ComboBox channelBox = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 260 };
     private readonly CheckBox autoCheck = new() { Text = "Check for updates once a day", AutoSize = true };
     private readonly CheckBox autoDownload = new() { Text = "Download a verified update in the background (asks before installing)", AutoSize = true };
+    private readonly CheckBox startAtSignIn = new() { Text = "Start Baddel when you sign in to Windows", AutoSize = true };
+    private readonly Label startAtSignInStatus = new() { AutoSize = true, ForeColor = SystemColors.GrayText, MaximumSize = new System.Drawing.Size(520, 0) };
+    private bool updatingStartAtSignIn;
+    private readonly TextBox historyShortcutBox = new() { Width = 260, ReadOnly = true, AccessibleName = "Clipboard History shortcut" };
+    private readonly Label historyShortcutStatus = new() { AutoSize = true, ForeColor = SystemColors.GrayText };
     private readonly AppSettings working;
     private HotKey activeHotKey;
 
@@ -103,10 +108,80 @@ internal sealed class SettingsForm : Form
             AutoSize = true,
             ForeColor = SystemColors.GrayText,
         });
+        historyShortcutBox.Text = string.IsNullOrEmpty(working.ClipboardShortcut) ? "None" : working.ClipboardShortcut;
+        historyShortcutStatus.Text = "Click the box and press a new shortcut; Backspace for none.";
+        historyShortcutBox.KeyDown += HistoryShortcutKeyDown;
+        Row("Clipboard History:", historyShortcutBox);
+        Row(string.Empty, historyShortcutStatus);
         Row("Updates:", channelBox);
         Row(string.Empty, autoCheck);
         Row(string.Empty, autoDownload);
+        Row("Sign-in:", startAtSignIn);
+        Row(string.Empty, startAtSignInStatus);
+        RefreshStartAtSignIn();
+        startAtSignIn.CheckedChanged += (_, _) => StartAtSignInChanged();
         Controls.Add(table);
+    }
+
+    /// <summary>
+    /// Shows whether this copy starts at sign-in. The entry lives in Windows, not in
+    /// settings.json, so it is read from there each time, and changed there at once.
+    /// </summary>
+    private void RefreshStartAtSignIn()
+    {
+        var state = StartAtSignIn.Read(Environment.ProcessPath!);
+        updatingStartAtSignIn = true;
+        startAtSignIn.Checked = state == StartAtSignIn.State.On;
+        updatingStartAtSignIn = false;
+        var notes = new System.Collections.Generic.List<string>();
+        if (state == StartAtSignIn.State.OtherCopy) notes.Add("Another copy of Baddel is set to start at sign-in. Ticking the box makes this copy start instead.");
+        if (state == StartAtSignIn.State.TurnedOffInWindows) notes.Add("It was turned off in Windows Settings › Apps › Startup. Ticking the box turns it on again.");
+        if (StartAtSignIn.StartupFolderShortcuts().Length > 0)
+        {
+            notes.Add("Your Startup folder (shell:startup) also has a shortcut to Baddel. Delete it if you use this option, so Windows does not start Baddel twice; the second start ends at once.");
+        }
+        startAtSignInStatus.Text = notes.Count == 0 ? "Uses Windows' own list of startup apps; you can also switch it in Settings › Apps › Startup." : string.Join(" ", notes);
+    }
+
+    private void StartAtSignInChanged()
+    {
+        if (updatingStartAtSignIn) return;
+        try
+        {
+            if (startAtSignIn.Checked) StartAtSignIn.Enable(Environment.ProcessPath!);
+            else StartAtSignIn.Disable();
+        }
+        catch (Exception exception) when (exception is System.Security.SecurityException or UnauthorizedAccessException or System.IO.IOException)
+        {
+            MessageBox.Show(this, "Windows did not accept the change.", "Baddel", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+        RefreshStartAtSignIn();
+    }
+
+    /// <summary>The Clipboard History shortcut: any usable combination other than the correction shortcut.</summary>
+    private void HistoryShortcutKeyDown(object? sender, KeyEventArgs e)
+    {
+        e.SuppressKeyPress = true;
+        e.Handled = true;
+        if (e.KeyCode is Keys.Back or Keys.Delete && e.Modifiers == Keys.None)
+        {
+            working.ClipboardShortcut = string.Empty;
+            historyShortcutBox.Text = "None";
+            historyShortcutStatus.Text = "No shortcut. Open Clipboard History from Baddel's icon.";
+            Apply();
+            return;
+        }
+        var candidate = HotKey.FromKeyEvent(e.KeyData);
+        if (!candidate.IsValid) return;
+        if (candidate == activeHotKey)
+        {
+            historyShortcutStatus.Text = "That is the correction shortcut. Choose another one.";
+            return;
+        }
+        working.ClipboardShortcut = candidate.ToString();
+        historyShortcutBox.Text = candidate.ToString();
+        historyShortcutStatus.Text = $"Clipboard History opens with {candidate}.";
+        Apply();
     }
 
     /// <summary>Says plainly when a chosen layout is not installed, since Baddel will then not switch to it.</summary>

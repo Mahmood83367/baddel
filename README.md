@@ -44,7 +44,15 @@ In Claude, ChatGPT and other Chromium-based apps, the first press can take about
 
 ### Windows
 
-Extract the whole ZIP to a permanent folder and run `Baddel.exe`. The package includes the .NET runtime. Right-click the Baddel icon by the clock for Settings. The app is not code-signed, so SmartScreen may warn before it opens. [Release notes](https://github.com/Mahmood83367/baddel/releases/tag/v0.3.0)
+`0.3.0` is a portable ZIP: extract the whole folder to a permanent place and run `Baddel.exe`. The package includes the .NET runtime. Right-click the Baddel icon by the clock for Settings. The app is not code-signed, so SmartScreen may warn before it opens. [Release notes](https://github.com/Mahmood83367/baddel/releases/tag/v0.3.0)
+
+**From the next release** there is also an installer, `Baddel-<version>-windows-x64-setup.exe`, with the same program:
+
+1. Run it. It installs Baddel for your user only, in `%LOCALAPPDATA%\Programs\Baddel`, without asking for administrator rights, and adds **Baddel** to the Start menu.
+2. Tick **Start Baddel when you sign in to Windows** in the installer if you want that. It is off unless you tick it. You can change it at any time in Baddel's **Settings**, or in Windows **Settings → Apps → Startup**.
+3. To upgrade, run the newer installer; your choices are kept. To remove Baddel, use **Settings → Apps → Installed apps → Baddel → Uninstall**. It removes the program, its Start menu entry and its startup entry.
+
+Settings stay in `%APPDATA%\Baddel` for both forms, and installing, upgrading or uninstalling never removes them. **Moving from the portable ZIP:** exit the portable Baddel, run the installer, then delete the old folder; your settings, and start at sign-in if you had it on, carry over. Only one Baddel runs at a time.
 
 ### Linux
 
@@ -65,7 +73,7 @@ sudo apt install ./baddel_0.3.0_amd64.deb
 Then:
 
 1. Start Baddel from the application menu, or run `baddel`. On X11 it holds the shortcut `Ctrl+Alt+Space` itself. On Wayland it cannot: bind a shortcut in your desktop's keyboard settings to `baddel --trigger`, and switch the layout yourself.
-2. To start it at every login, run `baddel --autostart enable`. It is off until you do; `baddel --autostart disable` turns it off again.
+2. To start it at every sign-in, tick **Start Baddel when you sign in** in **Baddel Settings** (in the application menu), or run `baddel --autostart enable`. It is off until you turn it on. `./install.sh` also asks, and `./install.sh --autostart` turns it on without asking. (**Baddel Settings** and the `install.sh` question are new after 0.3.0; in 0.3.0 use the command.)
 3. To remove Baddel: `sudo apt remove baddel`, or `~/.local/opt/baddel/uninstall.sh` for the per-user install. Your settings in `~/.config/baddel` are kept either way.
 
 Baddel edits fields through the desktop's accessibility service. GTK 3 and GTK 4 fields are tested. Qt and KDE applications describe their fields only while the desktop's accessibility switch is on, so Baddel turns that switch on when it starts and leaves it on until you log out; set `"EnableDesktopAccessibility": false` in `~/.config/baddel/settings.json` to prevent that. If a field is refused, `baddel --focus-report 3` says what Baddel can see in the field you click into. Testing so far is automated, on Ubuntu 24.04; no real desktop session has been tried. [Linux guide, limits and what was tested](linux/README.md)
@@ -113,10 +121,16 @@ Off until you turn it on. History stays on your computer.
 
 History stays on your Mac and holds up to 100 recent items. Use **Clear Recent** to clear those items and **Delete** to remove a saved file copy.
 
+**Windows** (from the next release)
+
+1. Open **Clipboard History…** from Baddel's icon by the clock, or press `Alt+Shift+V` (change or remove it in Baddel's **Settings**; it may not be the correction shortcut). Tick **Keep clipboard history on this computer**.
+2. Copy as usual; find an entry, choose **Copy**, then paste with `Ctrl+V`. **Keep File Copy**, **Delete** and **Clear Recent** work as on macOS.
+3. History is kept in `%LOCALAPPDATA%\Baddel\Clipboard`, readable by your account only. Copies that a program marks as not for clipboard history (as password managers do) are not recorded. Windows' own `Win+V` history is separate.
+
 **Linux** (prototype, from 0.3.0)
 
 1. Open **Baddel Clipboard History** from your applications menu, or run `baddel --clipboard-history`. Tick **Keep clipboard history on this computer**.
-2. While Baddel is running, copy text, images or files as usual. Open the history, find an entry and choose **Copy**, then paste with `Ctrl+V`. **Keep File Copy**, **Delete** and **Clear Recent** work as on macOS.
+2. While Baddel is running, copy text, images or files as usual. Open the history (on X11 also with `Alt+Shift+V`, which you can change in **Baddel Settings**; on Wayland bind `baddel --clipboard-history` to a key in your desktop's settings), find an entry and choose **Copy**, then paste with `Ctrl+V`. **Keep File Copy**, **Delete** and **Clear Recent** work as on macOS.
 3. It records in X11 sessions and on Wayland desktops that offer the data-control interface, such as sway and other wlroots desktops (tested in automated X11 and sway sessions). GNOME on Wayland and Weston do not let programs read the clipboard in the background, so the window says that nothing can be recorded there; choose a GNOME on Xorg session to use it.
 
 Copies that a password manager marks as secret are not recorded. Many applications set no such mark, so turn history off before copying secrets from them. The history window needs GTK 3. [Clipboard history guide](docs/CLIPBOARD_HISTORY.md)
@@ -124,7 +138,7 @@ Copies that a password manager marks as secret are not recorded. Many applicatio
 ## Layouts, updates, and privacy
 
 - **Layouts.** Settings support common Arabic and English layouts, including Arabic–PC and British on macOS and Arabic (101), Arabic (102), US and United Kingdom on Windows. You can also add a custom JSON layout file, which Baddel checks before using it. [Layout guide](docs/LAYOUTS.md)
-- **Updates.** Choose **Check for Updates** from the menu on macOS or Windows, or run `baddel --update` on Linux. From 0.3.0 on macOS, **Install Update** downloads the new installer, checks that it is signed by Baddel's publisher and notarized by Apple, and opens it in the macOS Installer; nothing is installed without your confirmation. The Installer asks for an administrator password, and Baddel opens again once the Installer has quit. Windows and Linux still open the release page for a manual download, until an update signing key exists; a Linux `.deb` installation is always updated through your package manager. macOS and Windows can check once a day if you enable it, and **Stable releases and previews** in Settings includes pre-releases. [Updates guide](docs/UPDATES.md)
+- **Updates.** Choose **Check for Updates** from the menu on macOS or Windows, on Linux choose **Check for Updates** from Baddel's application-menu entry (or run `baddel --update-window`, or `baddel --update` in a terminal). From 0.3.0 on macOS, **Install Update** downloads the new installer, checks that it is signed by Baddel's publisher and notarized by Apple, and opens it in the macOS Installer; nothing is installed without your confirmation. The Installer asks for an administrator password, and Baddel opens again once the Installer has quit. Windows and Linux still open the release page for a manual download, until an update signing key exists. The installing part is built and tested with disposable keys: an installed Windows copy will be updated by the new installer and reopened, a portable copy will replace its own files, a per-user Linux installation will be replaced and restarted, and a `.deb` will be handed to your package manager (PackageKit asks for an administrator's approval). macOS and Windows can check once a day if you enable it, and **Stable releases and previews** in Settings includes pre-releases. [Updates guide](docs/UPDATES.md)
 - **Upgrading from 0.2.2 or earlier.** Those versions cannot install an update themselves. Upgrade once by hand: download the new package from the [releases page](https://github.com/Mahmood83367/baddel/releases), quit Baddel, and install it over the old version. Your settings and clipboard history are kept. After that, updates are offered inside Baddel on macOS.
 - **Privacy.** Corrections run on your computer when you press the shortcut. Optional clipboard history stays on your computer. Update checks and downloads contact GitHub only, anonymously.
 

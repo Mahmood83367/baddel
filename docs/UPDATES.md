@@ -8,15 +8,33 @@ published a download.
 | | From inside Baddel | Who replaces the files | What proves the download is genuine |
 |---|---|---|---|
 | macOS | Download, verify, **Install Update** | The macOS Installer, after you enter an administrator password | Developer ID signature of HEALTH 360 AI LTD, Apple's notarization, and the SHA-256 GitHub states for the file |
-| Windows | Built, **not active yet** (see below). Today: the release page opens | Baddel, in its own folder | An update manifest signed with the update key. The ZIP is not Authenticode-signed |
-| Linux, `.deb` | Built, **not active yet**. Today: the release page is printed | Your package manager; Baddel only downloads and verifies | The same signed manifest |
-| Linux, `install.sh` | Built, **not active yet**. Today: the release page is printed | The new version's own `install.sh` | The same signed manifest |
+| Windows, installed | Built, **not active yet** (see below). Today: the release page opens | The Baddel installer of the new version, per user, no administrator right; it closes Baddel and opens the new version | An update manifest signed with the update key. Neither installer nor ZIP is Authenticode-signed |
+| Windows, portable ZIP | Built, **not active yet** | Baddel, in its own folder (files swapped, old ones kept until the new version starts) | The same signed manifest |
+| Linux, `.deb` | Built, **not active yet**. Today: the release page is printed | Your package manager, through PackageKit, which asks for an administrator's approval; without PackageKit, `sudo apt install` | The same signed manifest |
+| Linux, `install.sh` | Built, **not active yet**. Today: the release page is printed | The new version's own `install.sh`; Baddel is started again | The same signed manifest |
 | Linux, run from a folder | Never | You | |
 
 "Not active yet" has one cause: no update signing key exists, so the list of
 trusted keys compiled into the apps is empty, and a download that only a
 signed manifest could vouch for is never installed. See
-[What is missing](#what-is-missing-for-windows-and-linux).
+[What is missing](#what-is-missing-for-windows-and-linux). Everything else is
+built and tested with disposable keys (see
+[Tested with disposable keys](#tested-with-disposable-keys)).
+
+**The experience, once a key exists** (after 0.3.0), mirrors the Mac:
+- **Windows:** Baddel's menu → **Check for updates…** → **Yes** (download, with
+  progress and Cancel) → **Install it now?** An installed copy runs the
+  verified new installer for the current user, which closes Baddel and opens the
+  new version (if the installer fails, it puts the old files back and opens the
+  old version again). A portable copy replaces its own files and starts the new
+  version; a failed start puts the old files back.
+- **Linux:** **Check for Updates** in Baddel's menu entry (right-click the
+  entry, or `baddel --update-window`) → **Download** (progress, Cancel) →
+  **Install**. A per-user installation is replaced and Baddel restarted. A `.deb`
+  is handed to the package manager through PackageKit (`pkcon install-local`),
+  whose own dialog asks for an administrator's approval; where PackageKit is not
+  available, the window gives the command `sudo apt install <file>`. Baddel never
+  runs anything as root itself. `baddel --update` does the same in a terminal.
 
 ## Upgrading from 0.2.2 or earlier: once, by hand
 
@@ -201,10 +219,15 @@ Only then:
     refused until the earlier one is finished or undone.
   - When the old version is put back, a file is taken out only if it still is
     the file the update put there.
-- **Linux, `.deb`.** `baddel --update` downloads and verifies the new `.deb`
-  and prints the `sudo apt install <file>` command. Baddel never runs the
-  package manager and never asks for root: the installed files belong to the
-  package.
+- **Linux, `.deb`.** `baddel --update` (or the Baddel Updates window)
+  downloads and verifies the new `.deb`, checks it once more, and hands that
+  file to PackageKit with `pkcon --noninteractive install-local <file>`.
+  PackageKit and polkit decide whether an administrator's approval is needed
+  and ask for it in their own dialog; the package manager installs the files,
+  which stay owned by the package. Where `pkcon` is not available, Baddel
+  installs nothing and shows the command `sudo apt install <file>` to run.
+  Baddel never runs `sudo`, never runs anything as root itself and never
+  writes into `/opt/baddel` or `/usr`.
 - **Linux, `install.sh`.** `baddel --update` unpacks the verified archive,
   checks its inner checksums, copies the installed files aside, and runs the
   new version's own `install.sh`. If that fails, or what is installed
@@ -245,7 +268,34 @@ answers both).
    without it; it does not replace it.
 
 Until the first three exist, Windows and Linux behave as before: they report a
-newer version and open or print the release page.
+newer version and open or print the release page. The exact enrolment steps are
+in [RELEASING.md](RELEASING.md#enrolling-the-update-signing-key).
+
+The manifest and Authenticode are separate. The manifest decides whether
+Baddel installs a download; Authenticode decides what Windows says about a
+program before it runs. A key for one does nothing for the other.
+
+## Tested with disposable keys
+
+A TEST build is compiled with `-p:BaddelTestUpdateKey=<base64 public key>`
+(`package-release.ps1 -TestUpdateKey`, `BADDEL_TEST_UPDATE_KEY` for Linux), only
+together with a check version. It also trusts that disposable key, says so
+(`testBuild=True`, and on Windows in its icon's tooltip), and may fetch releases
+from a local test server (`BADDEL_UPDATE_TEST_ORIGIN=http://127.0.0.1:<port>`).
+Release builds never have it; CI fails if a packaged release build can install
+an update. In CI, on every push:
+- **Windows** (`windows/scripts/update-e2e-check.ps1`): 97.0.0 → 98.0.0 through
+  the app's own dialogs, for an installed copy (the new installer runs, Baddel
+  is relaunched as 98.0.0, start at sign-in kept, downloads cleaned up) and a
+  portable copy (files replaced, the user's file in the folder untouched);
+  refused first: a manifest changed by one byte, a manifest signed by another
+  key, a package changed by one byte, each leaving 97.0.0 in place.
+- **Linux** (`linux/scripts/update-e2e-check.sh`): the same refusals through
+  `baddel --update`; a per-user installation updated through the Baddel
+  Updates window (Download, Install) and restarted; a `.deb` of 97.0.0 whose
+  verified 98.0.0 package is handed to PackageKit exactly (a stand-in `pkcon`
+  records the call, since the real authorization dialog needs a person), and
+  the `sudo apt install` command when PackageKit is absent.
 
 The first release that carries a trusted key will again need one manual
 upgrade on Windows and Linux, because an app can only trust a key it was built
