@@ -360,7 +360,7 @@ internal sealed class TrayContext : ApplicationContext
             return;
         }
 
-        var obstacle = offer.Kind == UpdateOfferKind.ManualOnly ? UpdateOffer.Describe(offer.Reason) : WindowsUpdater.WhyNotInPlace();
+        var obstacle = offer.Kind == UpdateOfferKind.ManualOnly ? UpdateOffer.Describe(offer.Reason) : WindowsUpdater.WhyCannotInstall();
         if (obstacle is not null || offer.Package is not { } package)
         {
             var open = MessageBox.Show(
@@ -449,7 +449,7 @@ internal sealed class TrayContext : ApplicationContext
             var flow = WindowsUpdater.Flow(transport);
             if (await flow.OfferAsync(settings.Channel, WindowsUpdater.Kind) is not { } offer) return;
             NoteOffer(offer);
-            if (offer.Package is not { } package || !settings.DownloadUpdatesAutomatically || WindowsUpdater.WhyNotInPlace() is not null) return;
+            if (offer.Package is not { } package || !settings.DownloadUpdatesAutomatically || WindowsUpdater.WhyCannotInstall() is not null) return;
             var prepared = await flow.PrepareAsync(package, settings.Channel, WindowsUpdater.Arch, WindowsUpdater.OsVersion);
             if (prepared.Failure is null)
             {

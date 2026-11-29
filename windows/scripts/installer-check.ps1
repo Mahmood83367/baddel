@@ -80,6 +80,9 @@ try {
   & $portableExe --start-at-sign-in on | Out-Null
   Check "a portable copy can be set to start at sign-in" ((RunValue) -eq "`"$portableExe`"") "$(RunValue)"
   Check "it reports itself as portable" ((Status $portableExe) -like "*copy=portable*") (Status $portableExe)
+  Start-Process $portableExe -ArgumentList "--check-updates stable --out `"$(Join-Path $work 'portable-check.txt')`"" -Wait -WindowStyle Hidden | Out-Null
+  $portableUpdate = "$(Get-Content (Join-Path $work 'portable-check.txt') -Raw -ErrorAction SilentlyContinue)"
+  Check "a portable copy is updated with the ZIP, which replaces its own files" ($portableUpdate -like "*updateWith=zip*" -and $portableUpdate -like "*inPlace=yes*") $portableUpdate.Trim()
 
   # 2. A clean install over it, silently, for this user only.
   $code = Install $Setup
@@ -95,7 +98,7 @@ try {
   Check "the installed copy reports itself as installed" ((Status $installedExe) -like "*copy=installed*") (Status $installedExe)
   Start-Process $installedExe -ArgumentList "--check-updates stable --out `"$(Join-Path $work 'check.txt')`"" -Wait -WindowStyle Hidden | Out-Null
   $version = "$(Get-Content (Join-Path $work 'check.txt') -Raw -ErrorAction SilentlyContinue)"
-  Check "an installed copy does not replace its own files in place" ($version -like "*inPlace=no*") $version.Trim()
+  Check "an installed copy is updated with its installer and does not replace its own files in place" ($version -like "*updateWith=setup*" -and $version -like "*inPlace=no*") $version.Trim()
 
   # 3. One Baddel at a time, whichever copy is started.
   Get-Process Baddel -ErrorAction SilentlyContinue | Stop-Process -Force
@@ -130,8 +133,21 @@ try {
   # 6. Upgrade again with the option unticked: it is turned off.
   $code = Install $NewerSetup "/TASKS=`"`""
   Check "reinstalling with the option unticked turns start at sign-in off" ($code -eq 0 -and $null -eq (RunValue)) "exit=$code"
+  $code = Install $NewerSetup
+  Check "a silent upgrade with it off keeps it off (as an in-app update runs Setup)" ($code -eq 0 -and $null -eq (RunValue)) "exit=$code $(RunValue)"
   $code = Install $NewerSetup "/TASKS=startatsignin"
   Check "and with it ticked turns it on" ($code -eq 0 -and (RunValue) -eq "`"$installedExe`"")
+  $code = Install $NewerSetup
+  Check "a silent upgrade with it on keeps it on, once" ($code -eq 0 -and (RunValueCount) -eq 1 -and (RunValue) -eq "`"$installedExe`"") "exit=$code"
+
+  # 6b. The entry itself, run as Windows runs it at sign-in: it starts the installed app.
+  Get-Process Baddel -ErrorAction SilentlyContinue | Stop-Process -Force
+  Start-Sleep -Seconds 1
+  Start-Process cmd.exe -ArgumentList "/c start `"`" $(RunValue)" -WindowStyle Hidden | Out-Null
+  Start-Sleep -Seconds 5
+  $started = @(Get-Process Baddel -ErrorAction SilentlyContinue | ForEach-Object { $_.Path })
+  Check "the configured entry starts the installed Baddel, one process" ($started.Count -eq 1 -and $started[0] -eq $installedExe) "$($started -join ', ')"
+  Get-Process Baddel -ErrorAction SilentlyContinue | Stop-Process -Force
 
   # 7. Uninstall: what the installer wrote goes; the user's things stay.
   [IO.File]::WriteAllText((Join-Path $installDir "my-notes.txt"), "mine")

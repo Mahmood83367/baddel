@@ -108,7 +108,8 @@ internal static class Program
             var offer = WindowsUpdater.Flow(transport).OfferAsync(channel, WindowsUpdater.Kind).GetAwaiter().GetResult();
             line += offer is null
                 ? " offer=failed"
-                : $" offer={offer.Kind} reason={offer.Reason ?? "-"} inPlace={(WindowsUpdater.WhyNotInPlace() is null ? "possible" : "no")}";
+                : $" offer={offer.Kind} reason={offer.Reason ?? "-"} install={(WindowsUpdater.WhyCannotInstall() is null ? "possible" : "no")}"
+                    + $" updateWith={(WindowsUpdater.Kind == UpdatePackageKind.WindowsSetup ? "setup" : "zip")} inPlace={(WindowsUpdater.ReplacesOwnFiles ? "yes" : "no")}";
             var outIndex = Array.IndexOf(args, "--out");
             if (outIndex >= 0 && outIndex + 1 < args.Length) System.IO.File.WriteAllText(args[outIndex + 1], line + Environment.NewLine);
             return result is null ? 1 : 0;

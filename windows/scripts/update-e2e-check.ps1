@@ -128,7 +128,7 @@ try {
   Check "the old TEST version is installed, starting at sign-in" ((Probe $installedExe "97.0.0") -and (Get-ItemProperty $runKey).Baddel -eq "`"$installedExe`"")
   $line = Join-Path $root "check.txt"
   Start-Process $installedExe -ArgumentList "--check-updates stable --out `"$line`"" -Wait -WindowStyle Hidden | Out-Null
-  Check "it is a TEST build that can install, and is offered the installer" ((Get-Content $line -Raw) -match "testBuild=True" -and (Get-Content $line -Raw) -match "offer=Installable" -and (Get-Content $line -Raw) -match "inPlace=possible") (Get-Content $line -Raw).Trim()
+  Check "it is a TEST build that can install, and is offered the installer" ((Get-Content $line -Raw) -match "testBuild=True" -and (Get-Content $line -Raw) -match "offer=Installable" -and (Get-Content $line -Raw) -match "install=possible updateWith=setup inPlace=no") (Get-Content $line -Raw).Trim()
   StartBaddel $installedExe
 
   # Refusals first: nothing may change.

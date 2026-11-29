@@ -39,8 +39,14 @@ internal static class WindowsUpdater
     public static UpdateFlow Flow(IUpdateTransport transport) =>
         new(transport, UpdateTrust.Keys, Program.Version, Directory);
 
-    /// <summary>Why this copy cannot be replaced where it is, or <c>null</c> if it can.</summary>
-    public static string? WhyNotInPlace()
+    /// <summary>
+    /// Whether an update replaces this copy's own files itself (a portable copy, from the
+    /// ZIP). An installed copy never does: its files are replaced by the new installer.
+    /// </summary>
+    public static bool ReplacesOwnFiles => Kind == UpdatePackageKind.WindowsPortable;
+
+    /// <summary>Why this copy cannot install an update, or <c>null</c> if it can.</summary>
+    public static string? WhyCannotInstall()
     {
         if (InstallFolder is not { } folder || !File.Exists(Path.Combine(folder, "Baddel.exe")))
         {
@@ -73,7 +79,13 @@ internal static class WindowsUpdater
     /// </summary>
     public static string? Install(string packageFile, InstallablePackage package, UpdateChannel channel)
     {
-        if (WhyNotInPlace() is { } obstacle) return obstacle;
+        if (WhyCannotInstall() is { } obstacle) return obstacle;
+        // An installed copy is only ever updated by its installer, and a portable copy only
+        // by the ZIP: an installed copy never overwrites its own program files.
+        if (package.Kind != Kind)
+        {
+            return "This update is not the kind of package this copy of Baddel is updated with, so nothing was installed.";
+        }
         if (package.Kind != UpdatePackageKind.WindowsSetup)
         {
             return PortableInstaller.Install(InstallFolder!, Directory, packageFile, package, channel, Program.Version, start: true);
