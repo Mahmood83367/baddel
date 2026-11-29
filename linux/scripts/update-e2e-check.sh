@@ -62,6 +62,8 @@ OLD=$(mktemp -d); tar -xzf "$WORK"/old/Baddel-97.0.0-linux-x64-prototype.tar.gz 
 BADDEL="$HOME/.local/bin/baddel"
 check "the old TEST version is installed for this user" "$("$BADDEL" --version | head -1)" "Baddel 97.0.0 (Linux prototype)"
 check "it is a TEST build that can install updates" "$("$BADDEL" --check-updates stable | tail -1)" "automaticInstallationPossible=True testBuild=True"
+check "start at sign-in is turned on for the check" "$("$BADDEL" --autostart enable | head -1)" "startAtLogin=on"
+AUTOSTART_ENTRY="$HOME/.config/autostart/app.baddel.Baddel.desktop"
 "$BADDEL" > "$HOME/baddel.log" 2>&1 &
 for _ in $(seq 1 50); do grep -q "status=ready" "$HOME/baddel.log" 2>/dev/null && break; sleep 0.1; done
 check "and running" "$(grep -c 'status=ready' "$HOME/baddel.log")" 1
@@ -127,6 +129,8 @@ ok("Install replaces the per-user installation and restarts Baddel", wait(lambda
 PY
 check "the installed program is 98.0.0" "$("$HOME/.local/opt/baddel/baddel" --version | head -1)" "Baddel 98.0.0 (Linux prototype)"
 check "and it is the one running" "$(pgrep -fc "^$HOME/.local/opt/baddel/baddel$" || true)" 1
+check "start at sign-in is still on after the update, pointing at the same launcher" \
+  "$("$BADDEL" --autostart status | head -1) $(grep '^Exec=' "$AUTOSTART_ENTRY")" "startAtLogin=on Exec=$HOME/.local/bin/baddel"
 check "now up to date" "$("$BADDEL" --update stable --yes | tail -1)" "Baddel is up to date. You have 98.0.0; the newest is 98.0.0."
 check "nothing is left in the updates folder" "$(ls -A "$HOME/.local/state/baddel/updates" 2>/dev/null | grep -v '^staged$' | wc -l | tr -d ' ')" 0
 
