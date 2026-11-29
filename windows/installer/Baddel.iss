@@ -116,17 +116,17 @@ end;
 procedure DeinitializeSetup();
 var
   Code: Integer;
-  Program: String;
+  Exe: String;
 begin
   if Relaunch() and not Succeeded then
   begin
     try
-      Program := ExpandConstant('{app}\Baddel.exe');
+      Exe := ExpandConstant('{app}\Baddel.exe');
     except
-      Program := '';
+      Exe := '';
     end;
-    if (Program <> '') and FileExists(Program) then
-      Exec(Program, '', '', SW_SHOWNORMAL, ewNoWait, Code);
+    if (Exe <> '') and FileExists(Exe) then
+      Exec(Exe, '', '', SW_SHOWNORMAL, ewNoWait, Code);
   end;
 end;
 
