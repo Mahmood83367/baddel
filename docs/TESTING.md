@@ -31,10 +31,15 @@ used a person's interactive sign-in on either system.
 
 | Check | Result |
 |---|---|
-| Windows, installed 97.0.0 with start at sign-in on, clipboard history on with its own shortcut (`Ctrl+Shift+H`) and a recorded synthetic copy, updated in the app to 98.0.0 through the verified Setup.exe: Baddel reopened as 98.0.0, start at sign-in on once, the history setting and shortcut kept, the earlier entry still there, new copies recorded | See the run below |
-| Windows, the same installed copy reports `updateWith=setup inPlace=no` and a portable copy `updateWith=zip inPlace=yes`; an installed copy refuses any package that is not its installer | See the run below |
-| Linux, per-user 97.0.0 with start at sign-in on and clipboard history on with its own shortcut, updated through the Baddel Updates window: 98.0.0 running, the launcher `~/.local/bin/baddel` and the Baddel Settings entry present, `clipboard.json` byte-identical, start at sign-in on | Passed locally (18 checks); see the run below for CI |
-| Linux `.deb`: the verified 98.0.0 package handed to PackageKit (`pkcon install-local`, a stand-in that records the call), and without PackageKit only the `sudo apt install` command shown | See the run below |
+| Windows, installed 97.0.0 with start at sign-in on, clipboard history on with its own shortcut (`Ctrl+Shift+H`) and a recorded synthetic copy, updated in the app to 98.0.0 through the verified Setup.exe: Baddel reopened as 98.0.0, start at sign-in on once, the history setting and shortcut kept, the earlier entry still there, new copies recorded | Passed (CI) |
+| Windows, the same installed copy reports `updateWith=setup inPlace=no` and a portable copy `updateWith=zip inPlace=yes`; an installed copy refuses any package that is not its installer | Passed (CI; the installer check also on win-runner-01, 34 of 34) |
+| Linux, per-user 97.0.0 with start at sign-in on and clipboard history on with its own shortcut, updated through the Baddel Updates window: 98.0.0 running, the launcher `~/.local/bin/baddel` and the Baddel Settings entry present, `clipboard.json` byte-identical, start at sign-in on | Passed (CI, and locally) |
+| Linux `.deb`: the verified 98.0.0 package handed to PackageKit (`pkcon install-local`, a stand-in that records the call), and without PackageKit only the `sudo apt install` command shown | Passed (CI) |
+
+CI: GitHub Actions on the integration branch (Windows Server desktop runner,
+Ubuntu 24.04 with Xvfb and headless compositors). The relaunched Windows app
+can still be starting when the first copy is made, so the check copies again
+until one is recorded.
 
 Not verified: a real PackageKit/polkit approval dialog, a real sign-in on
 either system, and these flows on a person's own desktop.
