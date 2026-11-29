@@ -7,7 +7,7 @@
 # For Debian, Ubuntu and their derivatives. It installs:
 #   /opt/baddel/                 the program, the Bash integration, the license
 #   /usr/bin/baddel              a link to the program
-#   /usr/share/applications/     two menu entries: Baddel, and Baddel Clipboard History
+#   /usr/share/applications/     menu entries: Baddel, Baddel Settings, Baddel Clipboard History
 #   /usr/share/icons/hicolor/    the icon
 #   /usr/share/doc/baddel/       copyright and README
 # It has no installation scripts: nothing runs as root at install or removal,
@@ -47,6 +47,21 @@ Icon=baddel
 Terminal=false
 Categories=Utility;Accessibility;
 Keywords=keyboard;layout;Arabic;English;
+DESKTOP
+
+cat > "$PKG/usr/share/applications/app.baddel.Settings.desktop" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=Baddel Settings
+GenericName=Settings
+Comment=Start Baddel at sign-in, clipboard history and its shortcut
+Exec=baddel --settings
+TryExec=baddel
+Icon=baddel
+Terminal=false
+Categories=Settings;Utility;
+Keywords=keyboard;layout;startup;autostart;clipboard;
+StartupWMClass=app.baddel.Settings
 DESKTOP
 
 cat > "$PKG/usr/share/applications/app.baddel.ClipboardHistory.desktop" <<DESKTOP

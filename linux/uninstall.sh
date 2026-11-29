@@ -22,7 +22,7 @@ if [ -f "$TARGET/baddel" ] && [ ! -L "$TARGET/baddel" ] && [ -x "$TARGET/baddel"
   "$TARGET/baddel" --autostart disable >/dev/null 2>&1 || true
 fi
 if [ -L "$BIN" ] && [ "$(readlink "$BIN")" = "$TARGET/baddel" ]; then rm -f "$BIN"; fi
-for ENTRY in "$DATA/applications/app.baddel.Baddel.desktop" "$DATA/applications/app.baddel.ClipboardHistory.desktop"; do
+for ENTRY in "$DATA/applications/app.baddel.Baddel.desktop" "$DATA/applications/app.baddel.ClipboardHistory.desktop" "$DATA/applications/app.baddel.Settings.desktop"; do
   if [ ! -L "$ENTRY" ] && [ -f "$ENTRY" ] && grep -q '^X-Baddel-User-Install=true$' "$ENTRY"; then rm -f "$ENTRY"; fi
 done
 rm -rf "$TARGET"
