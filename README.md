@@ -70,7 +70,9 @@ Baddel edits fields through the desktop's accessibility service. GTK 3 and GTK 4
 
 ## In a terminal
 
-The shortcut above does not reach a terminal prompt, so Baddel offers two opt-in integrations there. Neither runs a command or sends a message for you, and Baddel does not switch the keyboard layout in a terminal.
+In a terminal window the shortcut by itself does nothing: Baddel never reads a terminal's screen, and never types, pastes or presses Enter there. Text in a terminal is corrected only through two opt-in integrations, which work on the shell's own edit buffer and on Claude Code's own draft. Neither runs a command or sends a message for you, and Baddel does not switch the keyboard layout in a terminal.
+
+> **If you have `0.2.2` on macOS:** with **Paste fallback** switched on, `0.2.2` pasted converted screen text into Terminal. Switch **Paste fallback** off in Baddel's Settings until you upgrade to `0.2.3`, which refuses terminal windows outright.
 
 **Shell command line.** Add one line to your shell's start-up file, then open a new terminal:
 

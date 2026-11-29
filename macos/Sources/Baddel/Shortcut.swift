@@ -1,5 +1,6 @@
 import AppKit
 import BaddelCore
+import BaddelMacKit
 import Carbon.HIToolbox
 
 /// A global shortcut: a virtual key code plus Carbon modifier flags.
@@ -85,16 +86,13 @@ enum TerminalSharing {
         case off
     }
 
-    /// Terminal apps the shortcut is passed to. More can be added with
+    /// Terminal apps: the ones the shortcut is passed to, and the ones Baddel
+    /// never edits through Accessibility. The list is `TerminalApps`; more can
+    /// be added with
     /// `defaults write app.baddel.Baddel terminalBundleIDs -array-add <bundle id>`.
-    static let knownTerminals = [
-        "com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty", "net.kovidgoyal.kitty",
-        "org.alacritty", "com.github.wez.wezterm", "dev.warp.Warp-Stable",
-    ]
-
     static func isTerminal(bundleID: String?, settings: Settings) -> Bool {
-        guard let bundleID else { return false }
-        return knownTerminals.contains(bundleID) || settings.extraTerminalBundleIDs.contains(bundleID)
+        TerminalApps.additional = Set(settings.extraTerminalBundleIDs)
+        return TerminalApps.isTerminal(bundleID: bundleID)
     }
 
     /// Whether the shortcut is currently left to terminal apps.

@@ -47,6 +47,9 @@ internal static class Program
     [DllImport("user32.dll")]
     private static extern bool IsWindowVisible(IntPtr window);
 
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool PostMessageW(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+
     [StructLayout(LayoutKind.Sequential)]
     private struct Rect
     {
@@ -365,6 +368,17 @@ internal static class Program
                 AppCase(hotKey, "English typed as Arabic: layout switches to Arabic", "ugd;l", "عليكم", 5, 1, 0, "en", true, Script.Arabic, "00000401");
                 AppCase(hotKey, "Arabic typed as English: layout switches to English", "اثممخ", "hello", 5, 1, 0, "ar", true, Script.Latin, "00000409");
                 if (notepad) NotepadCase(hotKey);
+            });
+            // A terminal window in front, on a new installation (no shell integration
+            // has asked for the key) with the paste option on: the worst case for the
+            // desktop shortcut. Nothing may reach the terminal.
+            WithApp(appPath, new AppSettings { PasteFallback = true }, hotKey =>
+            {
+                TerminalCase(hotKey, "Classic console", "conhost.exe", Array.Empty<string>());
+                var windowsTerminal = (Environment.GetEnvironmentVariable("PATH") ?? string.Empty).Split(Path.PathSeparator)
+                    .Where(folder => folder.Length > 0).Select(folder => Path.Combine(folder, "wt.exe")).FirstOrDefault(File.Exists);
+                if (windowsTerminal is not null) TerminalCase(hotKey, "Windows Terminal", windowsTerminal, new[] { "-w", "new" });
+                else Log("SKIP Windows Terminal [wt.exe is not installed on this machine]");
             });
             // Settings are read from a throwaway folder, never from the real profile.
             WithApp(appPath, new AppSettings { ArabicLayout = "arabic-windows-102", Shortcut = "Ctrl+Shift+F9" }, hotKey =>
@@ -813,6 +827,104 @@ internal static class Program
             return -1;
         }
         return process.ExitCode;
+    }
+
+    /// <summary>
+    /// Opens a terminal window of its own, running a PowerShell that reads two
+    /// lines and writes them to a file. The check types the same three letters on
+    /// both lines; on the second it also presses Baddel's shortcut, once and then
+    /// twice quickly, before Enter. If the shortcut put anything on the command
+    /// line, pasted, deleted or submitted, the two lines differ. The typing and the
+    /// Enter are this check's own; Baddel must do nothing at all.
+    /// </summary>
+    private static void TerminalCase(HotKey hotKey, string label, string host, string[] hostArguments)
+    {
+        var id = Guid.NewGuid().ToString("N").Substring(0, 8);
+        var title = "BADDEL-TERM-" + id;
+        var directory = Path.Combine(Path.GetTempPath(), "baddel-term-" + id);
+        Directory.CreateDirectory(directory);
+        var output = Path.Combine(directory, "lines.txt");
+        var script = "$host.UI.RawUI.WindowTitle = '" + title + "'; Write-Host 'hgsghl ugd;l BADDEL-SENTINEL'; "
+            + "$a = Read-Host; $b = Read-Host; [IO.File]::WriteAllText('" + output.Replace("'", "''") + "', '[' + $a + '][' + $b + ']')";
+        var info = new ProcessStartInfo(host) { UseShellExecute = false };
+        foreach (var argument in hostArguments) info.ArgumentList.Add(argument);
+        foreach (var argument in new[] { "powershell.exe", "-NoProfile", "-NoLogo", "-EncodedCommand", Convert.ToBase64String(Encoding.Unicode.GetBytes(script)) })
+        {
+            info.ArgumentList.Add(argument);
+        }
+        var window = IntPtr.Zero;
+        try
+        {
+            using var started = Process.Start(info);
+            var deadline = Environment.TickCount64 + 25000;
+            while (window == IntPtr.Zero && Environment.TickCount64 < deadline)
+            {
+                Thread.Sleep(250);
+                window = FindWindowW(null, title);
+            }
+            if (window == IntPtr.Zero || !EnsureForeground(window))
+            {
+                Check(label + ": its window is in front", false, window == IntPtr.Zero ? "window-not-found" : "not-foreground");
+                return;
+            }
+            Thread.Sleep(1500);
+            Check(label + ": recognised as a terminal window", TerminalWindows.ForegroundIsTerminal(), $"class={ForegroundWindow.ClassName()}");
+            // What the app does: ask for the focused field of the window in front.
+            Check(label + ": the app's focus lookup offers no field", new FocusProvider { Paster = new ClipboardPaster() }.FocusedField() is null);
+            // And looked at directly, past that first refusal, with the paste option on:
+            // whatever control has the focus inside is not an editable field.
+            var inner = new FocusProvider(window) { Paster = new ClipboardPaster() }.FocusedField();
+            Check(label + ": the control inside is not accepted as an editable field either", inner is null || !inner.IsEditableText,
+                $"control={inner?.GetType().Name ?? "none"}");
+
+            void Type(params Keys[] keys)
+            {
+                foreach (var key in keys)
+                {
+                    InputSender.PressHotKey(new HotKey(default, key));
+                    Thread.Sleep(80);
+                }
+            }
+            Type(Keys.I, Keys.G, Keys.M, Keys.Enter);
+            Thread.Sleep(500);
+            Type(Keys.I, Keys.G, Keys.M);
+            Thread.Sleep(400);
+            InputSender.PressHotKey(hotKey);
+            Thread.Sleep(1000);
+            InputSender.PressHotKey(hotKey);
+            Thread.Sleep(120);
+            InputSender.PressHotKey(hotKey);
+            Thread.Sleep(1500);
+            var stillInFront = GetForegroundWindow() == window;
+            Type(Keys.Enter);
+            deadline = Environment.TickCount64 + 8000;
+            while (!File.Exists(output) && Environment.TickCount64 < deadline) Thread.Sleep(200);
+            Thread.Sleep(300);
+            var lines = File.Exists(output) ? File.ReadAllText(output) : string.Empty;
+            var parts = lines.Length >= 4 ? lines.Substring(1, lines.Length - 2).Split("][") : Array.Empty<string>();
+            var untouched = parts.Length == 2 && parts[0].Length == 3 && parts[0] == parts[1];
+            Check(
+                label + ": one press and a double press leave the typed command line exactly as it was",
+                untouched && stillInFront,
+                $"linesRead={parts.Length} typedLength={(parts.Length > 0 ? parts[0].Length : -1)} afterShortcutLength={(parts.Length > 1 ? parts[1].Length : -1)} stillInFront={stillInFront}");
+        }
+        catch (Exception exception)
+        {
+            Check(label + ": the shortcut changes nothing", false, exception.GetType().Name);
+        }
+        finally
+        {
+            // WM_CLOSE to the window this check opened; harmless if it has closed itself.
+            if (window != IntPtr.Zero) PostMessageW(window, 0x0010, IntPtr.Zero, IntPtr.Zero);
+            Thread.Sleep(500);
+            try
+            {
+                Directory.Delete(directory, true);
+            }
+            catch (Exception)
+            {
+            }
+        }
     }
 
     private static string? SafeText(IEditableField? field)

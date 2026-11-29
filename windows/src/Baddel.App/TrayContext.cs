@@ -96,7 +96,7 @@ internal sealed class TrayContext : ApplicationContext
     /// these is in front and sharing is active the hot key is released and
     /// PSReadLine receives the combination. Only the class name is looked at.
     /// </summary>
-    private static readonly string[] TerminalWindowClasses = { "CASCADIA_HOSTING_WINDOW_CLASS", "ConsoleWindowClass", "mintty" };
+    private long terminalNoticeAt;
 
     private readonly System.Windows.Forms.Timer sharingTimer = new() { Interval = 200 };
     private bool passedToTerminal;
@@ -106,7 +106,7 @@ internal sealed class TrayContext : ApplicationContext
         if (settingsForm is { IsDisposed: false }) return;
         var key = TerminalKey.Parse(settings.HotKey.ToString()) is { } combination ? TerminalKey.Resolve(combination, TerminalPlatform.Windows) : null;
         var pass = TerminalSharing.IsActive(settings.TerminalSharing, TerminalSharing.IntegrationSeen(AppSettings.Directory), key)
-            && Array.IndexOf(TerminalWindowClasses, ForegroundWindow.ClassName()) >= 0;
+            && TerminalWindows.ForegroundIsTerminal();
         if (pass == passedToTerminal) return;
         passedToTerminal = pass;
         if (pass) hotKeys.Unregister();
@@ -118,6 +118,22 @@ internal sealed class TrayContext : ApplicationContext
 
     private void HotKeyPressed()
     {
+        // In a terminal window the shortcut does nothing here, on any press and in
+        // any mode: nothing is read from the window, nothing is written or pasted,
+        // nothing is armed. The PowerShell integration is the only way in.
+        if (TerminalWindows.ForegroundIsTerminal())
+        {
+            timer.Stop();
+            capturedField = null;
+            detector = new DoublePressDetector(settings.ClampedDoublePressMs);
+            if (Environment.TickCount64 - terminalNoticeAt > 1500)
+            {
+                terminalNoticeAt = Environment.TickCount64;
+                DiagnosticsLog.Record(new DiagnosticEvent(DiagnosticKind.Rejected, Rejection: Rejection.UnsupportedField), "terminal");
+                ShowPopup(Messages.Terminal, null, 4000, withUndo: false);
+            }
+            return;
+        }
         var now = unchecked((int)Environment.TickCount64);
         // RegisterHotKey with MOD_NOREPEAT reports each physical press once, so
         // every notification is a distinct press.
@@ -515,6 +531,8 @@ internal sealed class TrayContext : ApplicationContext
 
 internal static class Messages
 {
+    public const string Terminal = "Baddel doesn't edit terminal windows directly. Set up the PowerShell integration (terminal guide) to use it here.";
+
     public static string For(Rejection rejection) => rejection switch
     {
         Rejection.SecureField => "Secure field — skipped",

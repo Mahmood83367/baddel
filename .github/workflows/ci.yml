@@ -296,6 +296,17 @@ jobs:
             dist/desktop-checks.txt
             dist/update-checks.txt
           if-no-files-found: ignore
+      # The check tool as one self-contained file, so the same checks can be run
+      # on a Windows desktop that has no .NET SDK (see docs/TESTING.md).
+      - name: Publish the check tool
+        if: always()
+        run: dotnet publish windows/src/Baddel.WinCheck/Baddel.WinCheck.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=none -o dist/wincheck --nologo -v q
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: baddel-wincheck
+          path: dist/wincheck/baddel-wincheck.exe
+          if-no-files-found: ignore
 
   # Prototype. Not a required check. The session is X11 under Xvfb with a
   # window manager; it is not a person's desktop and it is not Wayland.

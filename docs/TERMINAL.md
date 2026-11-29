@@ -61,6 +61,24 @@ shortcut with Command or the Windows key reaches none; the integrations then
 fall back to `Ctrl+T` in the shell and `Ctrl+G` in Claude Code, and the status
 command says so.
 
+## What the shortcut does in a terminal without an integration
+
+Nothing, on purpose. What the system reports as the "text" of a terminal
+window is its screen and scrollback: banners, prompts and old output, not the
+line being edited. Baddel therefore refuses a terminal window outright, before
+reading anything from it: on the first press and on repeated presses, in both
+modes, with the paste option on or off, on a new installation and with old
+settings. It never types, pastes, deletes or presses Enter in a terminal. It
+shows a short note pointing here, and that is all.
+
+Version 0.2.2 did not do this on macOS when the paste option was on: it took
+the scrollback for a field and pasted converted text at the prompt. That is
+fixed in 0.2.3; if you are still on 0.2.2, turn **Paste fallback** off in
+Baddel's Settings until you have upgraded.
+
+Text in a terminal is corrected only through the two integrations below,
+which work on the shell's own edit buffer and on Claude Code's own draft.
+
 ## Shell command line
 
 | System | Shell | Add this line to | Line |

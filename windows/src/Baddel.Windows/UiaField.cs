@@ -64,6 +64,8 @@ public sealed class UiaField : IEditableField, IAnchoredField
                 var type = current.ControlType;
                 var isTextControl = type == ControlType.Edit || type == ControlType.Document || type == ControlType.ComboBox;
                 if (!isTextControl || !current.IsEnabled || text is null) return false;
+                // A terminal control's text is its screen and scrollback, never an edit buffer.
+                if (TerminalWindows.IsTerminalControlClass(current.ClassName) || TerminalWindows.ForegroundIsTerminal()) return false;
                 return ValueWritable || (value is null && paster is not null);
             }
             catch (Exception)
@@ -235,7 +237,8 @@ public sealed class UiaField : IEditableField, IAnchoredField
             throw new RejectionException(Rejection.WriteFailed);
         }
 
-        if (paster is not null && RangeFor(range, old) is { } target)
+        // Never in a terminal, whatever led here: a paste there lands on the command line.
+        if (paster is not null && !TerminalWindows.ForegroundIsTerminal() && RangeFor(range, old) is { } target)
         {
             try
             {
