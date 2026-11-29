@@ -18,6 +18,13 @@ internal sealed class TrayContext : ApplicationContext
     private int leftoversAttempts;
     private bool updateBusy;
     private readonly HotKeyListener hotKeys = new();
+    // Clipboard history: its own shortcut, store, listener and window. None of it is
+    // used by the correction, and the correction never reads the clipboard for it.
+    private readonly HotKeyListener historyKeys = new();
+    private readonly ClipboardStore clipboardStore = new(ClipboardStore.DefaultRoot);
+    private readonly System.Windows.Forms.Timer clipboardDelay = new() { Interval = 150 };
+    private ClipboardListener? clipboardListener;
+    private ClipboardHistoryForm? historyForm;
     private readonly StaWorker worker = new();
     private readonly FocusProvider focus = new();
     private readonly InputLanguageSwitcher switcher = new();
@@ -47,6 +54,7 @@ internal sealed class TrayContext : ApplicationContext
         undoItem.Click += (_, _) => UndoLast();
         menu.Items.Add(undoItem);
         menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add("Clipboard History…", null, (_, _) => ShowClipboardHistory());
         menu.Items.Add("Settings…", null, (_, _) => ShowSettings());
         updateItem.Click += (_, _) => CheckForUpdates();
         menu.Items.Add(updateItem);
@@ -65,6 +73,10 @@ internal sealed class TrayContext : ApplicationContext
         timer.Tick += (_, _) => TimerFired();
         hotKeys.Pressed += HotKeyPressed;
         hotKeys.Register(settings.HotKey);
+        historyKeys.Pressed += ShowClipboardHistory;
+        RegisterHistoryKey();
+        clipboardDelay.Tick += (_, _) => CaptureClipboard();
+        ApplyClipboardRecording();
         sharingTimer.Tick += (_, _) => ShareShortcutWithTerminals();
         sharingTimer.Start();
         RefreshMenu();
@@ -77,6 +89,89 @@ internal sealed class TrayContext : ApplicationContext
             icon.ShowBalloonTip(
                 6000, "Baddel", $"The shortcut {settings.HotKey} is not available. Choose another in Settings.", ToolTipIcon.Warning);
         }
+    }
+
+    // Clipboard history ----------------------------------------------------------
+
+    private void RegisterHistoryKey()
+    {
+        historyKeys.Unregister();
+        if (settings.ClipboardHotKey is { } key && !historyKeys.Register(key))
+        {
+            icon?.ShowBalloonTip(5000, "Baddel", $"The Clipboard History shortcut {key} is taken by another program. Choose another in Settings.", ToolTipIcon.Warning);
+        }
+    }
+
+    /// <summary>Listens to clipboard changes only while history is on.</summary>
+    private void ApplyClipboardRecording()
+    {
+        if (settings.ClipboardHistory && clipboardListener is null)
+        {
+            try
+            {
+                clipboardListener = new ClipboardListener();
+                clipboardListener.Changed += () =>
+                {
+                    // The program that copied may still be adding formats; read shortly after.
+                    clipboardDelay.Stop();
+                    clipboardDelay.Start();
+                };
+            }
+            catch (InvalidOperationException)
+            {
+                clipboardListener = null;
+            }
+        }
+        else if (!settings.ClipboardHistory && clipboardListener is not null)
+        {
+            clipboardDelay.Stop();
+            clipboardListener.Dispose();
+            clipboardListener = null;
+        }
+    }
+
+    private void SetClipboardRecording(bool on)
+    {
+        settings.ClipboardHistory = on;
+        settings.Save();
+        ApplyClipboardRecording();
+    }
+
+    private void CaptureClipboard()
+    {
+        clipboardDelay.Stop();
+        if (!settings.ClipboardHistory) return;
+        IDataObject? data = null;
+        for (var attempt = 0; attempt < 6 && data is null; attempt++)
+        {
+            try
+            {
+                data = Clipboard.GetDataObject();
+            }
+            catch (System.Runtime.InteropServices.ExternalException)
+            {
+                // Another program has the clipboard open; it is released within moments.
+                System.Threading.Thread.Sleep(40);
+            }
+        }
+        if (data is null) return;
+        try
+        {
+            if (WindowsClipboard.Read(data) is { } capture) clipboardStore.Add(capture);
+        }
+        catch (Exception exception) when (exception is System.Runtime.InteropServices.ExternalException or System.IO.IOException or ArgumentException)
+        {
+        }
+    }
+
+    private void ShowClipboardHistory()
+    {
+        if (historyForm is null || historyForm.IsDisposed)
+        {
+            historyForm = new ClipboardHistoryForm(clipboardStore, () => settings.ClipboardHistory, SetClipboardRecording,
+                settings.ClipboardHotKey?.ToString() ?? string.Empty);
+        }
+        historyForm.Present();
     }
 
     private void RefreshMenu()
@@ -487,9 +582,18 @@ internal sealed class TrayContext : ApplicationContext
         settingsForm.Applied += updated =>
         {
             updated.LastAutomaticUpdateCheckUtc = settings.LastAutomaticUpdateCheckUtc;
+            // History is switched on and off in its own window; Settings never overrides that.
+            updated.ClipboardHistory = settings.ClipboardHistory;
+            var historyKeyChanged = updated.ClipboardShortcut != settings.ClipboardShortcut || updated.Shortcut != settings.Shortcut;
             var channelChanged = updated.Channel != settings.Channel;
             settings = updated;
             settings.Save();
+            if (historyKeyChanged)
+            {
+                RegisterHistoryKey();
+                historyForm?.Dispose();
+                historyForm = null;
+            }
             if (channelChanged && !updateBusy)
             {
                 // A package downloaded for one channel is not offered on another.
@@ -522,6 +626,10 @@ internal sealed class TrayContext : ApplicationContext
             updateTimer.Dispose();
             leftoversTimer.Dispose();
             hotKeys.Dispose();
+            historyKeys.Dispose();
+            clipboardDelay.Dispose();
+            clipboardListener?.Dispose();
+            historyForm?.Dispose();
             worker.Dispose();
             dispatcher.Dispose();
         }

@@ -6,6 +6,7 @@
 //   baddel-wincheck --engine --out results.txt
 //   baddel-wincheck --e2e <path to Baddel.exe> --out results.txt [--notepad]
 //   baddel-wincheck --update-old <package.zip> --update-new <newer package.zip> --out results.txt
+//   baddel-wincheck --clipboard <path to Baddel.exe> --out results.txt
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -122,6 +123,7 @@ internal static class Program
             if (Flag("--engine")) EngineChecks();
             if (Option("--e2e") is { } app) EndToEnd(app, Flag("--notepad"));
             if (Option("--update-old") is { } oldPackage && Option("--update-new") is { } newPackage) UpdateChecks(oldPackage, newPackage);
+            if (Option("--clipboard") is { } clipboardApp) ClipboardChecks(clipboardApp);
         }
         catch (Exception exception)
         {
@@ -920,6 +922,323 @@ internal static class Program
             try
             {
                 Directory.Delete(directory, true);
+            }
+            catch (Exception)
+            {
+            }
+        }
+    }
+
+    // Clipboard history -----------------------------------------------------------
+
+    [DllImport("user32.dll")]
+    private static extern bool EnumChildWindows(IntPtr parent, EnumWindowsProc callback, IntPtr data);
+
+    private delegate bool EnumWindowsProc(IntPtr window, IntPtr data);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetClassNameW(IntPtr window, StringBuilder name, int length);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetWindowTextW(IntPtr window, StringBuilder text, int length);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr SendMessageW(IntPtr window, uint message, IntPtr wParam, string text);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SendMessageW(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+
+    private const uint WM_SETTEXT = 0x000C, BM_CLICK = 0x00F5, BM_GETCHECK = 0x00F0, LVM_GETITEMCOUNT = 0x1004;
+
+    private static List<(IntPtr Handle, string Class, string Text)> Children(IntPtr parent)
+    {
+        var found = new List<(IntPtr, string, string)>();
+        EnumChildWindows(parent, (child, _) =>
+        {
+            var name = new StringBuilder(256);
+            var text = new StringBuilder(1024);
+            GetClassNameW(child, name, name.Capacity);
+            GetWindowTextW(child, text, text.Capacity);
+            found.Add((child, name.ToString(), text.ToString()));
+            return true;
+        }, IntPtr.Zero);
+        return found;
+    }
+
+    private static IntPtr WaitForWindow(string title, int milliseconds = 8000)
+    {
+        var deadline = Environment.TickCount64 + milliseconds;
+        while (Environment.TickCount64 < deadline)
+        {
+            var window = FindWindowW(null, title);
+            if (window != IntPtr.Zero && IsWindowVisible(window)) return window;
+            Thread.Sleep(100);
+        }
+        return IntPtr.Zero;
+    }
+
+    /// <summary>Waits until the condition holds. A condition that throws (a file on the clipboard that is gone, say) is not met yet.</summary>
+    private static bool WaitUntil(Func<bool> condition, int milliseconds = 6000)
+    {
+        bool Attempt()
+        {
+            try
+            {
+                return condition();
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ExternalException)
+            {
+                return false;
+            }
+        }
+        var deadline = Environment.TickCount64 + milliseconds;
+        while (Environment.TickCount64 < deadline)
+        {
+            if (Attempt()) return true;
+            Thread.Sleep(100);
+        }
+        return Attempt();
+    }
+
+    /// <summary>Puts synthetic content on the clipboard the way a program does, keeping it after this process moves on.</summary>
+    private static void PutOnClipboard(DataObject data)
+    {
+        Clipboard.SetDataObject(data, copy: true, retryTimes: 10, retryDelay: 50);
+        Thread.Sleep(700);
+    }
+
+    private static DataObject TextData(string text)
+    {
+        var data = new DataObject();
+        data.SetText(text, TextDataFormat.UnicodeText);
+        return data;
+    }
+
+    private static byte[] SyntheticPng()
+    {
+        using var bitmap = new Bitmap(320, 200);
+        var random = new Random(7);
+        for (var y = 0; y < bitmap.Height; y++)
+        {
+            for (var x = 0; x < bitmap.Width; x++) bitmap.SetPixel(x, y, Color.FromArgb(random.Next(256), random.Next(256), random.Next(256)));
+        }
+        using var stream = new MemoryStream();
+        bitmap.Save(stream, System.Drawing.Imaging.ImageFormat.Png);
+        return stream.ToArray();
+    }
+
+    /// <summary>
+    /// Clipboard history in the packaged app, in this desktop session, with throwaway
+    /// settings and a throwaway history folder. Synthetic text, images and files only.
+    /// The window is operated with ordinary window messages; dialogs are answered the same way.
+    /// </summary>
+    private static void ClipboardChecks(string appPath)
+    {
+        Log("-- clipboard history in the packaged app --");
+        var root = Path.Combine(Path.GetTempPath(), "baddel-clipboard-check-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+        var settingsDirectory = Path.Combine(root, "settings");
+        var historyDirectory = Path.Combine(root, "history");
+        var files = Path.Combine(root, "files");
+        Directory.CreateDirectory(settingsDirectory);
+        Directory.CreateDirectory(files);
+        var settingsFile = Path.Combine(settingsDirectory, "settings.json");
+        var store = new ClipboardStore(historyDirectory);
+        Process? app = null;
+        void Start()
+        {
+            var info = new ProcessStartInfo(appPath) { UseShellExecute = false };
+            info.Environment["BADDEL_SETTINGS_DIR"] = settingsDirectory;
+            info.Environment["BADDEL_CLIPBOARD_DIR"] = historyDirectory;
+            info.Environment.Remove("DOTNET_ROOT");
+            app = Process.Start(info)!;
+            Thread.Sleep(3000);
+        }
+        void Stop()
+        {
+            if (app is null) return;
+            try
+            {
+                if (!app.HasExited) app.Kill();
+                app.WaitForExit(5000);
+            }
+            catch (Exception)
+            {
+            }
+            app.Dispose();
+            app = null;
+        }
+        IntPtr OpenHistory()
+        {
+            var existing = FindWindowW(null, "Clipboard History");
+            if (existing != IntPtr.Zero && IsWindowVisible(existing)) return existing;
+            InputSender.PressHotKey(new HotKey(HotKeyModifiers.Alt | HotKeyModifiers.Shift, Keys.V));
+            return WaitForWindow("Clipboard History");
+        }
+        (IntPtr Handle, string Class, string Text) Control(IntPtr window, Func<(IntPtr Handle, string Class, string Text), bool> match) =>
+            Children(window).FirstOrDefault(match);
+        int Rows(IntPtr window) => (int)SendMessageW(Control(window, c => c.Class.Contains("SysListView32")).Handle, LVM_GETITEMCOUNT, IntPtr.Zero, IntPtr.Zero);
+        void Search(IntPtr window, string text)
+        {
+            var box = Control(window, c => c.Class.Contains(".EDIT.", StringComparison.OrdinalIgnoreCase) || c.Class.Contains("EDIT"));
+            SendMessageW(box.Handle, WM_SETTEXT, IntPtr.Zero, text);
+            Thread.Sleep(500);
+        }
+        void Press(IntPtr window, string label) => PostMessageW(Control(window, c => c.Text == label).Handle, BM_CLICK, IntPtr.Zero, IntPtr.Zero);
+        string Answer(string title, string button)
+        {
+            var dialog = WaitForWindow(title, 5000);
+            if (dialog == IntPtr.Zero) return "no dialog";
+            var text = string.Join(" ", Children(dialog).Where(c => c.Class == "Static").Select(c => c.Text));
+            PostMessageW(Control(dialog, c => c.Text == button).Handle, BM_CLICK, IntPtr.Zero, IntPtr.Zero);
+            Thread.Sleep(600);
+            return text;
+        }
+
+        try
+        {
+            // Off by default: nothing is recorded.
+            File.WriteAllText(settingsFile, new AppSettings().Serialize());
+            Start();
+            PutOnClipboard(TextData("synthetic copy while history is off"));
+            Check("off by default: nothing is recorded", store.Load().Count == 0 && !Directory.Exists(historyDirectory));
+            var window = OpenHistory();
+            Check("Alt+Shift+V opens Clipboard History", window != IntPtr.Zero);
+            if (window == IntPtr.Zero) return;
+            var record = Control(window, c => c.Text == "&Keep clipboard history on this computer");
+            Check("the opt-in box is off", SendMessageW(record.Handle, BM_GETCHECK, IntPtr.Zero, IntPtr.Zero) == IntPtr.Zero);
+            PostMessageW(record.Handle, BM_CLICK, IntPtr.Zero, IntPtr.Zero);
+            Check("ticking it turns history on and saves the choice",
+                WaitUntil(() => AppSettings.Parse(File.ReadAllText(settingsFile)).ClipboardHistory));
+            Check("the copy made before it was turned on is not recorded", store.Load().Count == 0);
+            PostMessageW(window, 0x0010, IntPtr.Zero, IntPtr.Zero);
+            Thread.Sleep(500);
+
+            var english = "hello from Baddel";
+            var arabic = "مرحبا بالعالم – Baddel ١٢٣ 😀\r\nسطر ثانٍ";
+            PutOnClipboard(TextData(english));
+            Check("English text is recorded", WaitUntil(() => store.Load().FirstOrDefault()?.Text == english));
+            PutOnClipboard(TextData(arabic));
+            Check("Arabic and mixed text is recorded exactly", WaitUntil(() => store.Load().FirstOrDefault()?.Text == arabic));
+            var png = SyntheticPng();
+            var image = new DataObject();
+            image.SetData("PNG", false, new MemoryStream(png));
+            using (var bitmap = new Bitmap(new MemoryStream(png))) image.SetImage(new Bitmap(bitmap));
+            PutOnClipboard(image);
+            Check($"an image of {png.Length / 1024} KB is recorded byte for byte",
+                WaitUntil(() => store.Load().FirstOrDefault() is { Kind: ClipKind.Image } entry && File.ReadAllBytes(store.ImagePath(entry)).SequenceEqual(png)));
+            var first = Path.Combine(files, "first file.txt");
+            var second = Path.Combine(files, "ملف ثانٍ.txt");
+            File.WriteAllText(first, "synthetic one");
+            File.WriteAllText(second, "synthetic two");
+            var fileData = new DataObject();
+            fileData.SetFileDropList(new System.Collections.Specialized.StringCollection { first, second });
+            PutOnClipboard(fileData);
+            Check("a copy of two files is recorded as their paths",
+                WaitUntil(() => store.Load().FirstOrDefault()?.Originals is { } paths && paths.SequenceEqual(new[] { first, second })));
+
+            var count = store.Load().Count;
+            foreach (var (format, value, label) in new (string, byte[], string)[]
+            {
+                (WindowsClipboard.ExcludeFormat, new byte[] { 0 }, "ExcludeClipboardContentFromMonitorProcessing"),
+                (WindowsClipboard.HistoryFormat, new byte[4], "CanIncludeInClipboardHistory = 0"),
+                (WindowsClipboard.ViewerIgnoreFormat, new byte[] { 0 }, "Clipboard Viewer Ignore"),
+            })
+            {
+                var secret = TextData("synthetic secret " + label);
+                secret.SetData(format, false, new MemoryStream(value));
+                PutOnClipboard(secret);
+                Check($"a copy marked {label} is not recorded", store.Load().Count == count && store.Load().All(entry => entry.Text?.StartsWith("synthetic secret", StringComparison.Ordinal) != true));
+            }
+            var allowed = TextData("synthetic copy allowed in history");
+            allowed.SetData(WindowsClipboard.HistoryFormat, false, new MemoryStream(BitConverter.GetBytes(1)));
+            PutOnClipboard(allowed);
+            Check("CanIncludeInClipboardHistory = 1 is recorded", WaitUntil(() => store.Load().FirstOrDefault()?.Text == "synthetic copy allowed in history"));
+            PutOnClipboard(TextData(english));
+            Check("copying the same text again moves it to the top, without a duplicate",
+                WaitUntil(() => store.Load().FirstOrDefault()?.Text == english && store.Load().Count(entry => entry.Text == english) == 1));
+            PutOnClipboard(TextData(new string('x', ClipboardStore.MaxTextBytes + 1)));
+            Check("text over 256 KB is not recorded", store.Load().All(entry => (entry.Text?.Length ?? 0) <= ClipboardStore.MaxTextBytes));
+            Check("the history folder is readable by this user only (protected access list)", ClipboardStore.IsOwnerOnlyFolder(historyDirectory));
+
+            // The window: search, Copy and restore.
+            window = OpenHistory();
+            Check("the window lists every entry", Rows(window) == store.Load().Count, $"rows={Rows(window)} entries={store.Load().Count}");
+            Search(window, "مرحبا");
+            Check("search finds the Arabic entry", WaitUntil(() => Rows(window) == 1));
+            Press(window, "&Copy");
+            Check("Copy puts the Arabic text back exactly", WaitUntil(() => Clipboard.GetText(TextDataFormat.UnicodeText) == arabic));
+            window = OpenHistory();
+            Search(window, "Image");
+            Press(window, "&Copy");
+            Check("Copy puts the image back byte for byte (PNG)",
+                WaitUntil(() => Clipboard.GetData("PNG") is MemoryStream stream && stream.ToArray().SequenceEqual(png)));
+            window = OpenHistory();
+            Search(window, "first file.txt, ملف");
+            Press(window, "&Copy");
+            Check("Copy puts the files back for Explorer to paste",
+                WaitUntil(() => Clipboard.GetFileDropList().Cast<string>().SequenceEqual(new[] { first, second })));
+
+            // A missing file, and Keep File Copy.
+            File.Delete(second);
+            window = OpenHistory();
+            Search(window, "first file.txt, ملف");
+            Press(window, "&Copy");
+            Check("Copy of an entry whose file is gone says so", Answer("This item cannot be copied.", "OK").Contains("missing", StringComparison.Ordinal));
+            var kept = Path.Combine(files, "kept.txt");
+            File.WriteAllText(kept, "synthetic kept");
+            var keptData = new DataObject();
+            keptData.SetFileDropList(new System.Collections.Specialized.StringCollection { kept });
+            PutOnClipboard(keptData);
+            WaitUntil(() => store.Load().FirstOrDefault()?.Originals?.SingleOrDefault() == kept);
+            window = OpenHistory();
+            Search(window, "kept.txt");
+            Press(window, "Keep &File Copy…");
+            Answer("Keep a copy of these files?", "OK");
+            Check("Keep File Copy keeps the files", WaitUntil(() => store.Load().Any(entry => entry.IsKept)));
+            File.Delete(kept);
+            Search(window, "kept.txt");
+            Press(window, "&Copy");
+            Check("a kept entry still copies after its original is deleted",
+                WaitUntil(() => Clipboard.GetFileDropList().Cast<string>().SingleOrDefault() is { } path && File.ReadAllText(path) == "synthetic kept"));
+
+            // Delete, Clear Recent, restart, limits, off.
+            window = OpenHistory();
+            Search(window, english);
+            Press(window, "&Delete…");
+            Answer("Delete this item?", "OK");
+            Check("Delete removes the entry", WaitUntil(() => store.Load().All(entry => entry.Text != english)));
+            Search(window, string.Empty);
+            Press(window, "C&lear Recent…");
+            Answer("Clear recent clipboard history?", "OK");
+            Check("Clear Recent keeps only kept file copies", WaitUntil(() => store.Load().Count > 0 && store.Load().All(entry => entry.IsKept)));
+            var remaining = store.Load().Count;
+            Stop();
+            PutOnClipboard(TextData("synthetic copy while Baddel was not running"));
+            Start();
+            Check("the history survives a restart, and a copy made while Baddel was not running is not recorded",
+                store.Load().Count == remaining && store.Load().All(entry => entry.Text != "synthetic copy while Baddel was not running"));
+            for (var number = 0; number < 102; number++)
+            {
+                PutOnClipboard(TextData($"synthetic copy {number:000}"));
+            }
+            WaitUntil(() => store.Load().FirstOrDefault()?.Text == "synthetic copy 101", 10000);
+            var recent = store.Load().Where(entry => !entry.IsKept).ToList();
+            Check("at most 100 recent entries are kept, newest first; the kept entry stays",
+                recent.Count == 100 && recent[0].Text == "synthetic copy 101" && store.Load().Any(entry => entry.IsKept), $"recent={recent.Count}");
+            window = OpenHistory();
+            record = Control(window, c => c.Text == "&Keep clipboard history on this computer");
+            PostMessageW(record.Handle, BM_CLICK, IntPtr.Zero, IntPtr.Zero);
+            Check("unticking turns history off", WaitUntil(() => !AppSettings.Parse(File.ReadAllText(settingsFile)).ClipboardHistory));
+            count = store.Load().Count;
+            PutOnClipboard(TextData("synthetic copy after turning it off"));
+            Check("nothing is recorded after turning it off", store.Load().Count == count);
+        }
+        finally
+        {
+            Stop();
+            try
+            {
+                Directory.Delete(root, true);
             }
             catch (Exception)
             {
