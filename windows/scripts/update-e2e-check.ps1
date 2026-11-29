@@ -168,8 +168,10 @@ try {
   Check "start at sign-in is still on, once" ((Get-ItemProperty $runKey).Baddel -eq "`"$installedExe`"")
   Check "clipboard history is still on, with the user's own shortcut" ((Setting "ClipboardHistory") -eq $true -and (Setting "ClipboardShortcut") -eq "Ctrl+Shift+H") "$(Get-Content $settingsFile -Raw)"
   Check "the entry recorded before the update is still in the history" (Recorded "baddel-update-check before the update")
-  Set-Clipboard -Value "baddel-update-check after the update"
-  Check "and 98.0.0 records new copies" ([bool](WaitFor { Recorded "baddel-update-check after the update" } 15))
+  # The relaunched Baddel may still be starting; a copy made before it listens is not seen,
+  # so copy again (a new text each time) until one is recorded.
+  $script:copies = 0
+  Check "and 98.0.0 records new copies" ([bool](WaitFor { $script:copies++; Set-Clipboard -Value "baddel-update-check after the update $($script:copies)"; Start-Sleep -Milliseconds 700; Recorded "baddel-update-check after the update" } 30)) "copies=$($script:copies)"
   Check "the downloaded installer and the update record are removed after the new version started" ([bool](WaitFor { -not (Get-ChildItem (Join-Path $env:BADDEL_SETTINGS_DIR "Updates") -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne "work.json" }) } 20))
   Get-Process Baddel -ErrorAction SilentlyContinue | Stop-Process -Force
   Start-Process (Join-Path $installDir "unins000.exe") -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART" -Wait | Out-Null
