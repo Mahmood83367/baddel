@@ -275,6 +275,15 @@ jobs:
           Remove-Item dist/Baddel-98.0.0-windows-x64*
           ./windows/scripts/installer-check.ps1 -Setup (Get-Item "dist/Baddel-$version-windows-x64-setup.exe").FullName `
             -NewerSetup $newer -PortableZip (Get-Item "dist/Baddel-$version-windows-x64.zip").FullName -Out "$PWD/dist/installer-checks.txt"
+          # Kept for running the same check on another Windows machine; never a release file.
+          New-Item -ItemType Directory -Force dist/test-only | Out-Null
+          Copy-Item $newer "dist/test-only/Baddel-98.0.0-windows-x64-setup-TEST-ONLY-upgrade-check.exe"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-installer-upgrade-check-TEST-ONLY
+          path: dist/test-only/
+          if-no-files-found: ignore
       - name: Update from this version to a newer package, on this throwaway runner
         timeout-minutes: 20
         shell: pwsh
