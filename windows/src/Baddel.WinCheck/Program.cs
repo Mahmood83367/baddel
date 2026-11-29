@@ -977,15 +977,27 @@ internal static class Program
         return IntPtr.Zero;
     }
 
+    /// <summary>Waits until the condition holds. A condition that throws (a file on the clipboard that is gone, say) is not met yet.</summary>
     private static bool WaitUntil(Func<bool> condition, int milliseconds = 6000)
     {
+        bool Attempt()
+        {
+            try
+            {
+                return condition();
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ExternalException)
+            {
+                return false;
+            }
+        }
         var deadline = Environment.TickCount64 + milliseconds;
         while (Environment.TickCount64 < deadline)
         {
-            if (condition()) return true;
+            if (Attempt()) return true;
             Thread.Sleep(100);
         }
-        return condition();
+        return Attempt();
     }
 
     /// <summary>Puts synthetic content on the clipboard the way a program does, keeping it after this process moves on.</summary>
